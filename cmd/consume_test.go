@@ -112,9 +112,28 @@ func TestConsumeReturnsTheReadError(t *testing.T) {
 }
 
 func TestStartPositionAcceptsKcatNames(t *testing.T) {
-	for from, expected := range map[string]string{"beginning": "earliest", "end": "latest", "": "", "2026-01-01T00:00:00Z": "2026-01-01T00:00:00Z"} {
-		if got := startPosition(from); got != expected {
-			t.Errorf("startPosition(%q) = %q, expected %q", from, got, expected)
+	for from, expected := range map[string]string{"beginning": "earliest", "earliest": "earliest", "": "", "2026-01-01T00:00:00Z": "2026-01-01T00:00:00Z"} {
+		if got, err := startPosition(from); err != nil || got != expected {
+			t.Errorf("startPosition(%q) = %q, %v, expected %q", from, got, err, expected)
 		}
+	}
+}
+
+func TestStartPositionRefusesTheEndOfTheTopic(t *testing.T) {
+	for _, from := range []string{"end", "latest"} {
+		if _, err := startPosition(from); err == nil {
+			t.Errorf("startPosition(%q) should be refused", from)
+		}
+	}
+}
+
+func TestConsumeWarnsAtConsolesLimitEvenWhenQuiet(t *testing.T) {
+	capped := `{"event":"end","reason":"limitReached","count":10000,"positions":{"0":10000}}`
+	_, status, err := runConsume(t, consumeOutput{quiet: true}, stringRecord, capped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "% Stopped at Console's limit of 10000 records per read, the topic may have more\n" {
+		t.Fatalf("unexpected status %q", status)
 	}
 }

@@ -214,12 +214,13 @@ conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .val
 **Flags:**
 - `--cluster`: Name of the cluster (required)
 - `-p, --partition`: Partition to read, repeatable (all partitions by default)
-- `--from`: Where to start: `beginning` (default), `end`, or an ISO-8601 instant
+- `--from`: Where to start: `beginning` (default) or an ISO-8601 instant
 - `--until`: Where to stop: `end` (default) or an ISO-8601 instant
 - `-J, --json`: Print each record as JSON, one per line
 - `-K, --key-delimiter`: Print the key, this delimiter, then the value
 - `-q, --quiet`: Do not print the `%` status lines
 
+A read returns at most 10,000 records; when it stops at that limit, a `%` line says so even with `-q`.
 Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
 
 #### `run`

@@ -55,6 +55,10 @@ func consume(read func(onEvent func([]byte) error) error, output consumeOutput) 
 		case "end":
 			ended = true
 			output.statusf("%% %s: %d records, next offsets %s\n", endReason(event.Reason), event.Count, formatPositions(event.Positions))
+			if event.Reason == "limitReached" {
+				// No limit is sent yet, so this is Console's cap: it must show even with -q, or a partial read passes for a whole one.
+				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
+			}
 		case "error":
 			if event.Msg == "" || event.Msg == event.Title {
 				return errors.New(event.Title)
@@ -140,15 +144,19 @@ func formatPositions(positions map[string]int64) string {
 	return strings.Join(parts, " ")
 }
 
-// startPosition accepts kcat's beginning and end next to the API's earliest and latest.
-func startPosition(from string) string {
+// maxRecordsPerRead is the most records Console returns in one read.
+const maxRecordsPerRead = 10000
+
+// startPosition accepts kcat's beginning next to the API's earliest. A read stops at the end of the topic as it was when it started,
+// so starting at the end would always read nothing until reads can follow the topic.
+func startPosition(from string) (string, error) {
 	switch from {
 	case "beginning":
-		return "earliest"
-	case "end":
-		return "latest"
+		return "earliest", nil
+	case "end", "latest":
+		return "", fmt.Errorf("--from %s would read nothing: a read stops at the end of the topic as it was when it started", from)
 	default:
-		return from
+		return from, nil
 	}
 }
 
@@ -162,7 +170,7 @@ func initConsume() {
 		Short: "Read the records of a topic (preview)",
 		Long: `Read the records of a topic and print each value on its own line.
 
-The read stops at the end of the topic as it was when it started, or at --until.
+The read stops at the end of the topic as it was when it started, at --until, or after 10,000 records.
 With -J each line is the record as Console returns it, as JSON.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
 		Example: `  conduktor consume orders --cluster prod
@@ -170,7 +178,12 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
   conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
 		Args: cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
-			request := client.ReadRecordsRequest{Partitions: partitions, From: startPosition(from), Until: until}
+			start, err := startPosition(from)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+				os.Exit(1)
+			}
+			request := client.ReadRecordsRequest{Partitions: partitions, From: start, Until: until}
 			read := func(onEvent func([]byte) error) error {
 				return consoleAPIClient().ReadRecords(cluster, args[0], request, onEvent)
 			}
@@ -183,7 +196,7 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 
 	consumeCmd.Flags().StringVar(&cluster, "cluster", "", "Name of the cluster")
 	consumeCmd.Flags().IntSliceVarP(&partitions, "partition", "p", nil, "Partition to read, repeatable (all partitions by default)")
-	consumeCmd.Flags().StringVar(&from, "from", "", "Where to start: beginning (default), end, or an ISO-8601 instant")
+	consumeCmd.Flags().StringVar(&from, "from", "", "Where to start: beginning (default) or an ISO-8601 instant")
 	consumeCmd.Flags().StringVar(&until, "until", "", "Where to stop: end (default) or an ISO-8601 instant")
 	consumeCmd.Flags().BoolVarP(&output.jsonLines, "json", "J", false, "Print each record as JSON, one per line")
 	consumeCmd.Flags().StringVarP(&output.keyDelimiter, "key-delimiter", "K", "", "Print the key, this delimiter, then the value")
