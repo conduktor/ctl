@@ -111,5 +111,6 @@ func init() {
 	initGatewayMakeCatalog()
 	initPrintCatalog(catalog)
 	initSQL(catalog.Kind)
+	initConsume()
 	initRun(catalog.Run)
 }

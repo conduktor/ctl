@@ -112,6 +112,7 @@ Usage:
 Available Commands:
   apply              Upsert a resource on Conduktor
   completion         Generate the autocompletion script for the specified shell
+  consume            Read the records of a topic (preview)
   delete             Delete resource of a given kind and name
   edit               Edit a resource in a text editor and apply changes
   get                Get resource of a given kind

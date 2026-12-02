@@ -1,0 +1,103 @@
+package client
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/jarcoal/httpmock"
+)
+
+func recordsTestClient(t *testing.T) *Client {
+	t.Helper()
+	client, err := Make(APIParameter{APIKey: "aToken", BaseURL: "http://baseUrl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.setAuthMethodFromEnvIfNeeded()
+	httpmock.ActivateNonDefault(client.client.GetClient())
+	t.Cleanup(httpmock.DeactivateAndReset)
+	return client
+}
+
+func TestReadRecordsHandsOverEachLineInOrder(t *testing.T) {
+	client := recordsTestClient(t)
+	body := `{"event":"record","partition":0,"offset":1}` + "\n" +
+		"\n" +
+		`{"event":"end","reason":"endOfTopic","count":1,"positions":{"0":2}}` + "\n"
+	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/my%20topic/records/read",
+		func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Accept") != "application/x-ndjson" {
+				t.Errorf("unexpected Accept header %q", req.Header.Get("Accept"))
+			}
+			return httpmock.NewStringResponse(200, body), nil
+		})
+
+	var lines []string
+	err := client.ReadRecords("local", "my topic", ReadRecordsRequest{From: "earliest"}, func(line []byte) error {
+		lines = append(lines, string(line))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || lines[0] != `{"event":"record","partition":0,"offset":1}` {
+		t.Fatalf("unexpected events: %v", lines)
+	}
+}
+
+func TestReadRecordsSendsOnlyTheFieldsThatAreSet(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterMatcherResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
+		httpmock.BodyContainsString(`{"partitions":[0,2],"from":"latest"}`),
+		httpmock.NewStringResponder(200, `{"event":"end","reason":"endOfTopic","count":0,"positions":{}}`))
+
+	var lines int
+	err := client.ReadRecords("local", "orders", ReadRecordsRequest{Partitions: []int{0, 2}, From: "latest"}, func([]byte) error {
+		lines++
+		return nil
+	})
+	if err != nil || lines != 1 {
+		t.Fatalf("expected the end event, got %d lines and %v", lines, err)
+	}
+}
+
+func TestReadRecordsReturnsTheRefusalAsAnHTTPError(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
+		httpmock.NewStringResponder(403, `{"title":"Forbidden","msg":"Cannot read topic orders"}`))
+
+	err := client.ReadRecords("local", "orders", ReadRecordsRequest{}, func([]byte) error { return nil })
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != 403 || httpErr.Message != "Forbidden: Cannot read topic orders" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestReadRecordsKeepsANonJSONRefusalAsIs(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
+		httpmock.NewStringResponder(502, "Bad Gateway"))
+
+	err := client.ReadRecords("local", "orders", ReadRecordsRequest{}, func([]byte) error { return nil })
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != 502 || httpErr.Message != "Bad Gateway" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestReadRecordsStopsWhenTheHandlerFails(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
+		httpmock.NewStringResponder(200, "{\"event\":\"record\"}\n{\"event\":\"record\"}\n"))
+
+	stop := errors.New("stop")
+	calls := 0
+	err := client.ReadRecords("local", "orders", ReadRecordsRequest{}, func([]byte) error {
+		calls++
+		return stop
+	})
+	if !errors.Is(err, stop) || calls != 1 {
+		t.Fatalf("expected to stop after the first event, got %d calls and %v", calls, err)
+	}
+}
