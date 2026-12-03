@@ -1,0 +1,206 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/conduktor/ctl/pkg/client"
+	"github.com/spf13/cobra"
+)
+
+type recordPayload struct {
+	Data        json.RawMessage `json:"data"`
+	DecodeError *string         `json:"decodeError"`
+}
+
+type readEvent struct {
+	Event     string           `json:"event"`
+	Partition int              `json:"partition"`
+	Offset    int64            `json:"offset"`
+	Key       *recordPayload   `json:"key"`
+	Value     *recordPayload   `json:"value"`
+	Reason    string           `json:"reason"`
+	Count     int64            `json:"count"`
+	Positions map[string]int64 `json:"positions"`
+	Title     string           `json:"title"`
+	Msg       string           `json:"msg"`
+}
+
+// consumeOutput prints records to out, and % status lines to status unless quiet.
+type consumeOutput struct {
+	out          io.Writer
+	status       io.Writer
+	jsonLines    bool
+	keyDelimiter string
+	quiet        bool
+}
+
+// consume runs a read and prints it. A read only succeeds once its end event arrived: a stream cut before it is an error.
+func consume(read func(onEvent func([]byte) error) error, output consumeOutput) error {
+	ended := false
+	err := read(func(line []byte) error {
+		var event readEvent
+		if err := json.Unmarshal(line, &event); err != nil {
+			return fmt.Errorf("unexpected line from Console: %s", line)
+		}
+		switch event.Event {
+		case "record":
+			output.printRecord(event, line)
+		case "end":
+			ended = true
+			output.statusf("%% %s: %d records, next offsets %s\n", endReason(event.Reason), event.Count, formatPositions(event.Positions))
+			if event.Reason == "limitReached" {
+				// No limit is sent yet, so this is Console's cap: it must show even with -q, or a partial read passes for a whole one.
+				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
+			}
+		case "error":
+			if event.Msg == "" || event.Msg == event.Title {
+				return errors.New(event.Title)
+			}
+			return fmt.Errorf("%s: %s", event.Title, event.Msg)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !ended {
+		return errors.New("the read stopped before its end, the connection was closed")
+	}
+	return nil
+}
+
+func (output consumeOutput) printRecord(event readEvent, line []byte) {
+	if output.jsonLines {
+		fmt.Fprintln(output.out, string(line))
+		return
+	}
+	value := output.render(event, "value", event.Value)
+	if output.keyDelimiter != "" {
+		value = output.render(event, "key", event.Key) + output.keyDelimiter + value
+	}
+	fmt.Fprintln(output.out, value)
+}
+
+// render prints strings unquoted and anything else as compact JSON. A null or undecodable payload is an empty string, so each record
+// stays on one line of the output; the reason a payload could not be decoded goes to the status lines.
+func (output consumeOutput) render(event readEvent, part string, payload *recordPayload) string {
+	if payload == nil {
+		return ""
+	}
+	if payload.DecodeError != nil {
+		output.statusf("%% Partition %d offset %d: the %s could not be decoded: %s\n", event.Partition, event.Offset, part, *payload.DecodeError)
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(payload.Data, &text); err == nil {
+		return text
+	}
+	return string(payload.Data)
+}
+
+func (output consumeOutput) statusf(format string, args ...any) {
+	if !output.quiet {
+		fmt.Fprintf(output.status, format, args...)
+	}
+}
+
+func endReason(reason string) string {
+	switch reason {
+	case "endOfTopic":
+		return "Reached end of topic"
+	case "limitReached":
+		return "Reached the record limit"
+	case "until":
+		return "Reached --until"
+	default:
+		return reason
+	}
+}
+
+func formatPositions(positions map[string]int64) string {
+	if len(positions) == 0 {
+		return "none"
+	}
+	partitions := make([]string, 0, len(positions))
+	for partition := range positions {
+		partitions = append(partitions, partition)
+	}
+	sort.Slice(partitions, func(i, j int) bool {
+		a, _ := strconv.Atoi(partitions[i])
+		b, _ := strconv.Atoi(partitions[j])
+		return a < b
+	})
+	parts := make([]string, 0, len(partitions))
+	for _, partition := range partitions {
+		parts = append(parts, fmt.Sprintf("%s:%d", partition, positions[partition]))
+	}
+	return strings.Join(parts, " ")
+}
+
+// maxRecordsPerRead is the most records Console returns in one read.
+const maxRecordsPerRead = 10000
+
+// startPosition accepts kcat's beginning next to the API's earliest. A read stops at the end of the topic as it was when it started,
+// so starting at the end would always read nothing until reads can follow the topic.
+func startPosition(from string) (string, error) {
+	switch from {
+	case "beginning":
+		return "earliest", nil
+	case "end", "latest":
+		return "", fmt.Errorf("--from %s would read nothing: a read stops at the end of the topic as it was when it started", from)
+	default:
+		return from, nil
+	}
+}
+
+func initConsume() {
+	var cluster, from, until string
+	var partitions []int
+	output := consumeOutput{out: os.Stdout, status: os.Stderr}
+
+	consumeCmd := &cobra.Command{
+		Use:   "consume <topic>",
+		Short: "Read the records of a topic (preview)",
+		Long: `Read the records of a topic and print each value on its own line.
+
+The read stops at the end of the topic as it was when it started, at --until, or after 10,000 records.
+With -J each line is the record as Console returns it, as JSON.
+Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
+		Example: `  conduktor consume orders --cluster prod
+  conduktor consume orders --cluster prod -p 0 -p 2 -K ' => '
+  conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
+		Args: cobra.ExactArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			start, err := startPosition(from)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+				os.Exit(1)
+			}
+			request := client.ReadRecordsRequest{Partitions: partitions, From: start, Until: until}
+			read := func(onEvent func([]byte) error) error {
+				return consoleAPIClient().ReadRecords(cluster, args[0], request, onEvent)
+			}
+			if err := consume(read, output); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
+				os.Exit(1)
+			}
+		},
+	}
+
+	consumeCmd.Flags().StringVar(&cluster, "cluster", "", "Name of the cluster")
+	consumeCmd.Flags().IntSliceVarP(&partitions, "partition", "p", nil, "Partition to read, repeatable (all partitions by default)")
+	consumeCmd.Flags().StringVar(&from, "from", "", "Where to start: beginning (default) or an ISO-8601 instant")
+	consumeCmd.Flags().StringVar(&until, "until", "", "Where to stop: end (default) or an ISO-8601 instant")
+	consumeCmd.Flags().BoolVarP(&output.jsonLines, "json", "J", false, "Print each record as JSON, one per line")
+	consumeCmd.Flags().StringVarP(&output.keyDelimiter, "key-delimiter", "K", "", "Print the key, this delimiter, then the value")
+	consumeCmd.Flags().BoolVarP(&output.quiet, "quiet", "q", false, "Do not print the % status lines")
+	_ = consumeCmd.MarkFlagRequired("cluster")
+	rootCmd.AddCommand(consumeCmd)
+}
