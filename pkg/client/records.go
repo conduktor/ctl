@@ -108,7 +108,9 @@ type WriteRecordsResponse struct {
 func (client *Client) WriteRecords(cluster, topic string, request WriteRecordsRequest) (WriteRecordsResponse, error) {
 	client.setAuthMethodFromEnvIfNeeded()
 	var response WriteRecordsResponse
+	// Escaping <, > and & would grow the records past the size the batch was cut at.
 	resp, err := client.client.R().
+		SetJSONEscapeHTML(false).
 		SetBody(request).
 		Post(client.recordsURL(cluster, topic))
 	if err != nil {

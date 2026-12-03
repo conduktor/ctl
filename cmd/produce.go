@@ -169,7 +169,9 @@ func produce(input io.Reader, encode func([]byte) (json.RawMessage, error), writ
 			current.size += len(record) + 1
 			current.lastLine = line
 		}
-		if err := scanner.Err(); err != nil {
+		if err := scanner.Err(); errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("line %d: the record takes more than the %d MB Console accepts in one write", line+1, maxBytesPerWrite/1024/1024)
+		} else if err != nil {
 			return err
 		}
 		return send()

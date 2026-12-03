@@ -147,6 +147,14 @@ func TestProduceRefusesARecordLargerThanAWrite(t *testing.T) {
 	}
 }
 
+func TestProduceRefusesALineLongerThanItCanRead(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, _, err := runProduce(t, "a\n"+strings.Repeat("a", maxInputLine+1)+"\n", recordEncoder{}, produceOutput{}, recorder)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 2: the record takes more than") {
+		t.Fatalf("unexpected result %v", err)
+	}
+}
+
 func TestProduceNamesTheRefusedBatchAndWhatWasWrittenBefore(t *testing.T) {
 	refused := &client.HTTPError{Status: 422, Message: "Record 3 can not be written: value: boom"}
 	recorder := &writeRecorder{refuse: func(batch int) error {

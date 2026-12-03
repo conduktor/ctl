@@ -146,3 +146,15 @@ func TestWriteRecordsReturnsTheRefusalAsAnHTTPError(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestWriteRecordsSendsRecordsWithoutEscapingThem(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterMatcherResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
+		httpmock.BodyContainsString(`{"records":[{"value":{"data":"<a href=\"?x=1&y=2\">"}}]}`),
+		httpmock.NewStringResponder(200, `{"results":[]}`))
+
+	record := json.RawMessage(`{"value":{"data":"<a href=\"?x=1&y=2\">"}}`)
+	if _, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{record}}); err != nil {
+		t.Fatal(err)
+	}
+}
