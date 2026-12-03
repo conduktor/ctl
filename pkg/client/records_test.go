@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/jarcoal/httpmock"
@@ -63,14 +64,30 @@ func TestReadRecordsSendsOnlyTheFieldsThatAreSet(t *testing.T) {
 }
 
 func TestReadRecordsReturnsTheRefusalAsAnHTTPError(t *testing.T) {
-	client := recordsTestClient(t)
-	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
-		httpmock.NewStringResponder(403, `{"title":"Forbidden","msg":"Cannot read topic orders"}`))
+	refusals := []struct {
+		status   int
+		body     string
+		expected string
+	}{
+		{401, `{"title":"Unauthorized","msg":"Invalid token"}`, "Unauthorized: Invalid token"},
+		{403, `{"title":"Forbidden","msg":"Cannot read topic orders"}`, "Forbidden: Cannot read topic orders"},
+	}
+	for _, refusal := range refusals {
+		t.Run(strconv.Itoa(refusal.status), func(t *testing.T) {
+			client := recordsTestClient(t)
+			httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records/read",
+				httpmock.NewStringResponder(refusal.status, refusal.body))
 
-	err := client.ReadRecords("local", "orders", ReadRecordsRequest{}, func([]byte) error { return nil })
-	var httpErr *HTTPError
-	if !errors.As(err, &httpErr) || httpErr.Status != 403 || httpErr.Message != "Forbidden: Cannot read topic orders" {
-		t.Fatalf("unexpected error: %v", err)
+			events := 0
+			err := client.ReadRecords("local", "orders", ReadRecordsRequest{}, func([]byte) error {
+				events++
+				return nil
+			})
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) || httpErr.Status != refusal.status || httpErr.Message != refusal.expected || events != 0 {
+				t.Fatalf("unexpected result: %v after %d events", err, events)
+			}
+		})
 	}
 }
 
