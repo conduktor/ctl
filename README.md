@@ -118,6 +118,7 @@ Available Commands:
   get                Get resource of a given kind
   help               Help about any command
   login              Login user using username password to get a JWT token
+  produce            Write records to a topic (preview)
   run                run an action
   sql                Run a sql command on indexed topics
   template           Get a yaml example for a given kind

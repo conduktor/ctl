@@ -73,3 +73,50 @@ func (client *Client) ReadRecords(cluster, topic string, request ReadRecordsRequ
 	}
 	return scanner.Err()
 }
+
+// WriteRecordsRequest carries records already encoded as the API's RecordToWrite, so a record read with consume -J goes back as is.
+type WriteRecordsRequest struct {
+	Records []json.RawMessage `json:"records"`
+	DryRun  bool              `json:"dryRun,omitempty"`
+}
+
+// WrittenPayload says how a key or a value was written; Type is empty for a null payload.
+type WrittenPayload struct {
+	Type   string `json:"type,omitempty"`
+	Schema *struct {
+		Registry string `json:"registry,omitempty"`
+		ID       string `json:"id,omitempty"`
+		GUID     string `json:"guid,omitempty"`
+	} `json:"schema,omitempty"`
+}
+
+// WrittenRecord has no Partition, Offset or Timestamp on a dry run.
+type WrittenRecord struct {
+	Index     int            `json:"index"`
+	Partition *int           `json:"partition,omitempty"`
+	Offset    *int64         `json:"offset,omitempty"`
+	Timestamp string         `json:"timestamp,omitempty"`
+	Key       WrittenPayload `json:"key"`
+	Value     WrittenPayload `json:"value"`
+}
+
+type WriteRecordsResponse struct {
+	Results []WrittenRecord `json:"results"`
+}
+
+// WriteRecords writes one batch. Console validates the whole batch first, so a refused batch wrote nothing.
+func (client *Client) WriteRecords(cluster, topic string, request WriteRecordsRequest) (WriteRecordsResponse, error) {
+	client.setAuthMethodFromEnvIfNeeded()
+	var response WriteRecordsResponse
+	resp, err := client.client.R().
+		SetBody(request).
+		Post(client.recordsURL(cluster, topic))
+	if err != nil {
+		return response, err
+	}
+	if resp.IsError() {
+		return response, httpErrorFromBody(resp.StatusCode(), resp.Body())
+	}
+	err = json.Unmarshal(resp.Body(), &response)
+	return response, err
+}

@@ -1,0 +1,209 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/conduktor/ctl/pkg/client"
+)
+
+type writeRecorder struct {
+	requests []client.WriteRecordsRequest
+	refuse   func(batch int) error
+}
+
+func (recorder *writeRecorder) write(request client.WriteRecordsRequest) (client.WriteRecordsResponse, error) {
+	recorder.requests = append(recorder.requests, request)
+	if recorder.refuse != nil {
+		if err := recorder.refuse(len(recorder.requests)); err != nil {
+			return client.WriteRecordsResponse{}, err
+		}
+	}
+	results := make([]client.WrittenRecord, len(request.Records))
+	for i := range request.Records {
+		partition, offset := 0, int64(i)
+		results[i] = client.WrittenRecord{Index: i, Partition: &partition, Offset: &offset, Value: client.WrittenPayload{Type: "string"}}
+		if request.DryRun {
+			results[i].Partition, results[i].Offset = nil, nil
+		}
+	}
+	return client.WriteRecordsResponse{Results: results}, nil
+}
+
+func (recorder *writeRecorder) records() []string {
+	var records []string
+	for _, request := range recorder.requests {
+		for _, record := range request.Records {
+			records = append(records, string(record))
+		}
+	}
+	return records
+}
+
+func runProduce(t *testing.T, input string, encoder recordEncoder, output produceOutput, recorder *writeRecorder) (string, string, error) {
+	t.Helper()
+	var out, status bytes.Buffer
+	output.out, output.status, output.topic = &out, &status, "orders"
+	err := produce(strings.NewReader(input), encoder.encode, recorder.write, output)
+	return out.String(), status.String(), err
+}
+
+func TestProduceWritesEachLineAsAStringOrJSONValue(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, status, err := runProduce(t, "paid\n{\"id\": 1}\n\n[1,2]\n", recordEncoder{}, produceOutput{}, recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{`{"value":{"data":"paid"}}`, `{"value":{"data":{"id":1}}}`, `{"value":{"data":""}}`, `{"value":{"data":[1,2]}}`}
+	if got := recorder.records(); strings.Join(got, "\n") != strings.Join(expected, "\n") {
+		t.Fatalf("unexpected records %v", got)
+	}
+	if status != "% Produced 4 records to orders (1 batch)\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestProduceAddsTheKeyHeadersAndPartition(t *testing.T) {
+	key, partition := "k1", 2
+	headers, _ := parseHeaders([]string{"source=cli", "trace=a=b"})
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, "hello\n", recordEncoder{key: &key, headers: headers, partition: &partition}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	expected := `{"key":{"data":"k1"},"value":{"data":"hello"},"headers":[{"name":"source","value":"cli","encoding":"utf8"},{"name":"trace","value":"a=b","encoding":"utf8"}],"partition":2}`
+	if got := recorder.records(); len(got) != 1 || got[0] != expected {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestProduceSplitsTheKeyAtTheFirstDelimiter(t *testing.T) {
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, "user-1,{\"age\":3},x\nno-delimiter\n", recordEncoder{keyDelimiter: ","}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{`{"key":{"data":"user-1"},"value":{"data":"{\"age\":3},x"}}`, `{"value":{"data":"no-delimiter"}}`}
+	if got := recorder.records(); strings.Join(got, "\n") != strings.Join(expected, "\n") {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestProduceSendsJLinesAsTheyAre(t *testing.T) {
+	record := `{"event":"record","partition":1,"offset":7,"value":{"type":"json","data":{"id":1}}}`
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, record+"\n\n", recordEncoder{jsonLines: true}, produceOutput{jsonLines: true}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.records(); len(got) != 1 || got[0] != record {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestProduceRefusesAJLineThatIsNotAnObjectBeforeWriting(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, _, err := runProduce(t, "{\"value\":{\"data\":1}}\nhello\n", recordEncoder{jsonLines: true}, produceOutput{}, recorder)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 2: not a JSON object") || len(recorder.requests) != 0 {
+		t.Fatalf("unexpected result %v after %d writes", err, len(recorder.requests))
+	}
+}
+
+func TestProduceSendsBatchesOf500Records(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, status, err := runProduce(t, strings.Repeat("x\n", 1001), recordEncoder{}, produceOutput{}, recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.requests) != 3 || len(recorder.requests[0].Records) != 500 || len(recorder.requests[2].Records) != 1 {
+		t.Fatalf("unexpected batches %d", len(recorder.requests))
+	}
+	if status != "% Produced 1001 records to orders (3 batches)\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestProduceKeepsEachBatchUnderConsolesSizeLimit(t *testing.T) {
+	recorder := &writeRecorder{}
+	line := strings.Repeat("a", 2*1024*1024)
+	if _, _, err := runProduce(t, strings.Repeat(line+"\n", 3), recordEncoder{}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.requests) != 2 || len(recorder.requests[0].Records) != 2 {
+		t.Fatalf("expected batches of 2 then 1 records, got %d batches", len(recorder.requests))
+	}
+	for _, request := range recorder.requests {
+		if body, _ := json.Marshal(request); len(body) > maxBytesPerWrite {
+			t.Fatalf("a batch takes %d bytes", len(body))
+		}
+	}
+}
+
+func TestProduceRefusesARecordLargerThanAWrite(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, _, err := runProduce(t, strings.Repeat("a", maxBytesPerWrite)+"\n", recordEncoder{}, produceOutput{}, recorder)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 1: the record takes") || len(recorder.requests) != 0 {
+		t.Fatalf("unexpected result %v", err)
+	}
+}
+
+func TestProduceNamesTheRefusedBatchAndWhatWasWrittenBefore(t *testing.T) {
+	refused := &client.HTTPError{Status: 422, Message: "Record 3 can not be written: value: boom"}
+	recorder := &writeRecorder{refuse: func(batch int) error {
+		if batch == 2 {
+			return refused
+		}
+		return nil
+	}}
+	_, status, err := runProduce(t, strings.Repeat("x\n", 600), recordEncoder{}, produceOutput{}, recorder)
+	if !errors.Is(err, refused) || err.Error() != "batch 2, lines 501 to 600: 422 Record 3 can not be written: value: boom" {
+		t.Fatalf("unexpected error %v", err)
+	}
+	if status != "% Produced 500 records to orders before the error\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestProduceDryRunWritesNothing(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, status, err := runProduce(t, "a\nb\n", recordEncoder{}, produceOutput{dryRun: true}, recorder)
+	if err != nil || !recorder.requests[0].DryRun {
+		t.Fatalf("expected a dry run, got %v", err)
+	}
+	if status != "% Dry run: 2 records valid (1 batch), nothing written\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestProduceReportsWhereEachRecordWent(t *testing.T) {
+	out, _, err := runProduce(t, "a\nb\n", recordEncoder{}, produceOutput{report: true}, &writeRecorder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "orders [0] @ 0 (value: string)\norders [0] @ 1 (value: string)\n" {
+		t.Fatalf("unexpected report %q", out)
+	}
+	out, _, _ = runProduce(t, "a\n", recordEncoder{}, produceOutput{report: true, jsonLines: true, dryRun: true}, &writeRecorder{})
+	if out != `{"index":0,"key":{},"value":{"type":"string"}}`+"\n" {
+		t.Fatalf("unexpected JSON report %q", out)
+	}
+}
+
+func TestProduceWritesATombstoneWithANullValue(t *testing.T) {
+	key := "user-42"
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, "\n", recordEncoder{key: &key, tombstone: true}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.records(); len(got) != 1 || got[0] != `{"key":{"data":"user-42"},"value":null}` {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestParseHeadersRefusesAHeaderWithoutName(t *testing.T) {
+	for _, header := range []string{"novalue", "=x"} {
+		if _, err := parseHeaders([]string{header}); err == nil {
+			t.Errorf("header %q should be refused", header)
+		}
+	}
+}
