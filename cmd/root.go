@@ -112,5 +112,6 @@ func init() {
 	initPrintCatalog(catalog)
 	initSQL(catalog.Kind)
 	initConsume()
+	initProduce()
 	initRun(catalog.Run)
 }

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -116,5 +117,44 @@ func TestReadRecordsStopsWhenTheHandlerFails(t *testing.T) {
 	})
 	if !errors.Is(err, stop) || calls != 1 {
 		t.Fatalf("expected to stop after the first event, got %d calls and %v", calls, err)
+	}
+}
+
+func TestWriteRecordsSendsTheBatchAndReadsTheResults(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterMatcherResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
+		httpmock.BodyContainsString(`{"records":[{"value":{"data":"paid"}}],"dryRun":true}`),
+		httpmock.NewStringResponder(200, `{"results":[{"index":0,"key":{},"value":{"type":"avro","schema":{"registry":"confluent","id":"4"}}}]}`))
+
+	response, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{json.RawMessage(`{"value":{"data":"paid"}}`)}, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Results) != 1 || response.Results[0].Partition != nil || response.Results[0].Value.Schema.ID != "4" {
+		t.Fatalf("unexpected response %+v", response)
+	}
+}
+
+func TestWriteRecordsReturnsTheRefusalAsAnHTTPError(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
+		httpmock.NewStringResponder(422, `{"title":"Record 1 can not be written","msg":"value: boom"}`))
+
+	_, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{json.RawMessage(`{}`)}})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != 422 || httpErr.Message != "Record 1 can not be written: value: boom" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestWriteRecordsSendsRecordsWithoutEscapingThem(t *testing.T) {
+	client := recordsTestClient(t)
+	httpmock.RegisterMatcherResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
+		httpmock.BodyContainsString(`{"records":[{"value":{"data":"<a href=\"?x=1&y=2\">"}}]}`),
+		httpmock.NewStringResponder(200, `{"results":[]}`))
+
+	record := json.RawMessage(`{"value":{"data":"<a href=\"?x=1&y=2\">"}}`)
+	if _, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{record}}); err != nil {
+		t.Fatal(err)
 	}
 }

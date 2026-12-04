@@ -223,6 +223,34 @@ conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .val
 A read returns at most 10,000 records; when it stops at that limit, a `%` line says so even with `-q`.
 Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
 
+#### `produce`
+Write each line of stdin, or of a file, as a record (preview, needs a Console with the records API).
+
+**Usage:**
+```bash
+echo hello | conduktor produce events --cluster dev -k k1 -H source=cli
+conduktor produce users --cluster dev -K , -l users.csv
+conduktor consume orders --cluster prod -J | conduktor produce orders-copy --cluster prod -J
+conduktor produce users --cluster prod -k user-42 --tombstone
+```
+
+**Flags:**
+- `--cluster`: Name of the cluster (required)
+- `-k, --key`: Key of every record
+- `-K, --key-delimiter`: Split each line at the first delimiter into key and value
+- `-H, --header`: Header `name=value`, repeatable
+- `-p, --partition`: Partition to write to (`-1`, the default, lets the key choose)
+- `-l, --file`: Read the records from this file instead of stdin
+- `-J, --json`: Read one record per line as `consume -J` prints it, and print `-T` results as JSON
+- `--dry-run`: Check every record against Console without writing it
+- `-T, --report`: Print where each record was written
+- `--tombstone`: Write one record with the `-k` key and a null value
+- `-q, --quiet`: Do not print the `%` status lines
+
+A line holding a JSON object or array is written as JSON, anything else as a string; without a type, Console uses the latest schema of the topic's subject when there is one.
+Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines.
+Status lines start with `%` and go to stderr. The exit code is 1 when a write fails.
+
 #### `run`
 Execute predefined actions/operations.
 
