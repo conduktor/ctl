@@ -33,7 +33,7 @@ func runConsume(t *testing.T, output consumeOutput, lines ...string) (string, st
 	t.Helper()
 	var out, status bytes.Buffer
 	output.out, output.status = &out, &status
-	err := consume(events(lines...), client.ReadRecordsRequest{}, output)
+	err := consume(events(lines...), client.ReadRecordsRequest{}, time.Now(), output)
 	return out.String(), status.String(), err
 }
 
@@ -110,7 +110,7 @@ func TestConsumeFailsWhenTheStreamEndsWithoutItsEndEvent(t *testing.T) {
 
 func TestConsumeReturnsTheReadError(t *testing.T) {
 	refused := errors.New("403 Forbidden: Cannot read topic orders")
-	err := consume(func(client.ReadRecordsRequest, func([]byte) error) error { return refused }, client.ReadRecordsRequest{}, consumeOutput{})
+	err := consume(func(client.ReadRecordsRequest, func([]byte) error) error { return refused }, client.ReadRecordsRequest{}, time.Now(), consumeOutput{})
 	if !errors.Is(err, refused) {
 		t.Fatalf("unexpected error %v", err)
 	}
@@ -150,7 +150,7 @@ func TestConsumeGoesOnFromWhereConsoleStoppedItsRead(t *testing.T) {
 		{stringRecord, `{"event":"end","reason":"endOfTopic","count":4,"positions":{"0":20004,"1":3}}`},
 	}}
 	var out, status bytes.Buffer
-	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest", Until: "2026-12-08T10:00:00Z"}, consumeOutput{out: &out, status: &status})
+	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest", Until: "2026-12-08T10:00:00Z"}, time.Now(), consumeOutput{out: &out, status: &status})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +172,31 @@ func TestConsumeGoesOnFromWhereConsoleStoppedItsRead(t *testing.T) {
 	}
 }
 
+func TestConsumeStopsTheRequestsThatGoOnAtTheStartOfTheReadWithoutUntil(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
+		{`{"event":"end","reason":"until","count":3,"positions":{"0":10003}}`},
+	}}
+	started := time.Date(2026, 12, 8, 11, 0, 0, 0, time.FixedZone("CET", 3600))
+	var status bytes.Buffer
+	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest"}, started, consumeOutput{out: io.Discard, status: &status})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stream.sent[0].Until != "" || stream.sent[1].Until != "2026-12-08T10:00:00Z" {
+		t.Fatalf("unexpected requests %+v", stream.sent)
+	}
+	if !strings.HasSuffix(status.String(), "% Reached end of topic: 10003 records in 2 requests, next offsets 0:10003\n") {
+		t.Fatalf("unexpected status %q", status.String())
+	}
+}
+
 func TestConsumeGoesOnWithWhatIsLeftOfC(t *testing.T) {
 	stream := &requests{streams: [][]string{
 		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
 		{`{"event":"end","reason":"limitReached","count":2000,"positions":{"0":12000}}`},
 	}}
-	err := consume(stream.read, client.ReadRecordsRequest{Limit: 12000}, consumeOutput{out: io.Discard, status: io.Discard})
+	err := consume(stream.read, client.ReadRecordsRequest{Limit: 12000}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +207,7 @@ func TestConsumeGoesOnWithWhatIsLeftOfC(t *testing.T) {
 
 func TestConsumeStopsWhenConsolesLimitIsAlsoC(t *testing.T) {
 	stream := &requests{streams: [][]string{{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`}}}
-	err := consume(stream.read, client.ReadRecordsRequest{Limit: 10000}, consumeOutput{out: io.Discard, status: io.Discard})
+	err := consume(stream.read, client.ReadRecordsRequest{Limit: 10000}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
 	if err != nil || len(stream.sent) != 1 {
 		t.Fatalf("expected a single request, got %+v and %v", stream.sent, err)
 	}
@@ -197,7 +216,7 @@ func TestConsumeStopsWhenConsolesLimitIsAlsoC(t *testing.T) {
 func TestConsumeWarnsWhenConsolesLimitCutsLastEvenWhenQuiet(t *testing.T) {
 	stream := &requests{streams: [][]string{{stringRecord, `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`}}}
 	var status bytes.Buffer
-	err := consume(stream.read, client.ReadRecordsRequest{Last: 20000}, consumeOutput{out: io.Discard, status: &status, quiet: true})
+	err := consume(stream.read, client.ReadRecordsRequest{Last: 20000}, time.Now(), consumeOutput{out: io.Discard, status: &status, quiet: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +230,7 @@ func TestConsumeFailsWhenAContinuedReadFails(t *testing.T) {
 		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
 		{stringRecord},
 	}}
-	err := consume(stream.read, client.ReadRecordsRequest{}, consumeOutput{out: io.Discard, status: io.Discard})
+	err := consume(stream.read, client.ReadRecordsRequest{}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), "before its end") {
 		t.Fatalf("unexpected error %v", err)
 	}

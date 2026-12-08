@@ -46,16 +46,24 @@ type consumeOutput struct {
 type reader func(request client.ReadRecordsRequest, onEvent func([]byte) error) error
 
 // consume runs a read and prints it. A read Console stops at its limit goes on from the positions it ended at, so the limit only shows in
-// the status lines.
-func consume(read reader, request client.ReadRecordsRequest, output consumeOutput) error {
+// the status lines. Without --until, the requests that go on stop at started: each request reads to the end of the topic as it is when
+// that request starts, so on a topic written faster than it is read they would never end.
+func consume(read reader, request client.ReadRecordsRequest, started time.Time, output consumeOutput) error {
+	untilEnd := request.Until == ""
 	var total int64
 	for requests := 1; ; requests++ {
 		end, err := readOnce(read, request, output)
 		if err != nil {
 			return err
 		}
+		if untilEnd && end.Reason == until {
+			end.Reason = endOfTopic
+		}
 		total += end.Count
 		next, more := nextRequest(request, end)
+		if more && untilEnd {
+			next.Until = started.UTC().Format(time.RFC3339)
+		}
 		if !more {
 			output.statusf("%% %s: %d records%s, next offsets %s\n", end.Reason, total, inRequests(requests), formatPositions(end.Positions))
 			if end.Reason == maxRecords {
@@ -302,7 +310,7 @@ func initConsume() {
 		Long: `Read the records of a topic and print each value on its own line.
 
 The read stops at the end of the topic, at --until or after -c records. Console returns at most 10,000 records per request: consume goes on
-from where each request stopped, so a whole topic can be read.
+from where each request stopped, so a whole topic can be read. Without --until, records written after the read started are not read.
 --last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition. It reads
 at most 10,000 records.
 --offset starts each partition it names at its own offset, and reads only those partitions: pass the next offsets a read ended with to resume it.
@@ -317,7 +325,8 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
   conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
 		Args: cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
-			request, err := readRequest(flags, time.Now())
+			now := time.Now()
+			request, err := readRequest(flags, now)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
 				os.Exit(1)
@@ -325,7 +334,7 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 			read := func(request client.ReadRecordsRequest, onEvent func([]byte) error) error {
 				return consoleAPIClient().ReadRecords(cluster, args[0], request, onEvent)
 			}
-			if err := consume(read, request, output); err != nil {
+			if err := consume(read, request, now, output); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
 				os.Exit(1)
 			}
