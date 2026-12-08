@@ -155,7 +155,7 @@ func TestConsumeSaysWhenItReachedC(t *testing.T) {
 
 func TestReadRequestCountsDurationsBackFromNow(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 30, 0, 0, time.FixedZone("CET", 3600))
-	request, err := readRequest(readFlags{from: "-1h", until: "-15m", count: 10, partitions: []int{2}}, now)
+	request, err := readRequest(readFlags{from: "1h", until: "-15m", count: 10, partitions: []int{2}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,5 +196,16 @@ func TestReadRequestRefusesLastWithAnotherBound(t *testing.T) {
 func TestReadRequestRefusesPerPartitionWithoutLast(t *testing.T) {
 	if _, err := readRequest(readFlags{perPartition: true}, time.Now()); err == nil || err.Error() != "--per-partition needs --last" {
 		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestReadRequestReadsDaysAgo(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 30, 0, 0, time.UTC)
+	request, err := readRequest(readFlags{from: "2d"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.From != "2026-12-05T10:30:00Z" {
+		t.Fatalf("unexpected request %+v", request)
 	}
 }

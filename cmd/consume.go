@@ -158,7 +158,7 @@ type readFlags struct {
 	perPartition bool
 }
 
-// readRequest turns the flags into a read, durations such as -1h being counted back from now.
+// readRequest turns the flags into a read, durations such as 1h being counted back from now.
 func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, error) {
 	request := client.ReadRecordsRequest{Partitions: flags.partitions}
 	if flags.last != 0 {
@@ -195,11 +195,22 @@ func startPosition(from string, now time.Time) (string, error) {
 	}
 }
 
+// instantOrDuration reads a duration such as 1h, 30m or 2d as that long ago: a read never looks into the future, so a leading - is
+// optional.
 func instantOrDuration(value string, now time.Time) string {
-	if duration, err := time.ParseDuration(value); err == nil {
-		return now.Add(duration).UTC().Format(time.RFC3339)
+	if ago, ok := durationAgo(strings.TrimPrefix(value, "-")); ok {
+		return now.Add(-ago).UTC().Format(time.RFC3339)
 	}
 	return value
+}
+
+func durationAgo(value string) (time.Duration, bool) {
+	if days, found := strings.CutSuffix(value, "d"); found {
+		count, err := strconv.Atoi(days)
+		return time.Duration(count) * 24 * time.Hour, err == nil && count >= 0
+	}
+	duration, err := time.ParseDuration(value)
+	return duration, err == nil && duration >= 0
 }
 
 func initConsume() {
@@ -214,13 +225,13 @@ func initConsume() {
 
 The read stops at the end of the topic as it was when it started, at --until, after -c records, or after 10,000 records.
 --last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition.
---from and --until take an ISO-8601 instant or a duration back from now, such as -1h or -15m.
+--from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
 		Example: `  conduktor consume orders --cluster prod
   conduktor consume orders --cluster prod --last 5
   conduktor consume orders --cluster prod --last 1 --per-partition -K ' => '
-  conduktor consume orders --cluster prod --from -1h -c 100
+  conduktor consume orders --cluster prod --from 1h -c 100
   conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
 		Args: cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
@@ -241,8 +252,8 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 
 	consumeCmd.Flags().StringVar(&cluster, "cluster", "", "Name of the cluster")
 	consumeCmd.Flags().IntSliceVarP(&flags.partitions, "partition", "p", nil, "Partition to read, repeatable (all partitions by default)")
-	consumeCmd.Flags().StringVar(&flags.from, "from", "", "Where to start: beginning (default), an ISO-8601 instant or a duration such as -1h")
-	consumeCmd.Flags().StringVar(&flags.until, "until", "", "Where to stop: end (default), an ISO-8601 instant or a duration such as -10m")
+	consumeCmd.Flags().StringVar(&flags.from, "from", "", "Where to start: beginning (default), an ISO-8601 instant or a duration ago such as 1h or 2d")
+	consumeCmd.Flags().StringVar(&flags.until, "until", "", "Where to stop: end (default), an ISO-8601 instant or a duration ago such as 10m")
 	consumeCmd.Flags().IntVarP(&flags.count, "count", "c", 0, "Stop after this many records")
 	consumeCmd.Flags().IntVar(&flags.last, "last", 0, "Read the N newest records of the topic")
 	consumeCmd.Flags().BoolVar(&flags.perPartition, "per-partition", false, "With --last, read the N newest records of each partition")
