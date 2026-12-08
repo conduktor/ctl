@@ -26,7 +26,7 @@ type readEvent struct {
 	Offset    int64            `json:"offset"`
 	Key       *recordPayload   `json:"key"`
 	Value     *recordPayload   `json:"value"`
-	Reason    string           `json:"reason"`
+	Reason    endReason        `json:"reason"`
 	Count     int64            `json:"count"`
 	Positions map[string]int64 `json:"positions"`
 	Title     string           `json:"title"`
@@ -55,8 +55,8 @@ func consume(read func(onEvent func([]byte) error) error, output consumeOutput) 
 			output.printRecord(event, line)
 		case "end":
 			ended = true
-			output.statusf("%% %s: %d records, next offsets %s\n", endReason(event.Reason), event.Count, formatPositions(event.Positions))
-			if event.Reason == "maxRecords" {
+			output.statusf("%% %s: %d records, next offsets %s\n", event.Reason, event.Count, formatPositions(event.Positions))
+			if event.Reason == maxRecords {
 				// Shown even with -q, or a read cut by Console passes for a whole one.
 				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
 			}
@@ -112,18 +112,27 @@ func (output consumeOutput) statusf(format string, args ...any) {
 	}
 }
 
-func endReason(reason string) string {
+type endReason string
+
+const (
+	endOfTopic   endReason = "endOfTopic"
+	limitReached endReason = "limitReached"
+	maxRecords   endReason = "maxRecords"
+	until        endReason = "until"
+)
+
+func (reason endReason) String() string {
 	switch reason {
-	case "endOfTopic":
+	case endOfTopic:
 		return "Reached end of topic"
-	case "limitReached":
+	case limitReached:
 		return "Reached -c"
-	case "maxRecords":
+	case maxRecords:
 		return "Reached Console's limit"
-	case "until":
+	case until:
 		return "Reached --until"
 	default:
-		return reason
+		return string(reason)
 	}
 }
 
