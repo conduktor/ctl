@@ -21,16 +21,16 @@ type recordPayload struct {
 }
 
 type readEvent struct {
-	Event     string           `json:"event"`
-	Partition int              `json:"partition"`
-	Offset    int64            `json:"offset"`
-	Key       *recordPayload   `json:"key"`
-	Value     *recordPayload   `json:"value"`
-	Reason    endReason        `json:"reason"`
-	Count     int64            `json:"count"`
-	Positions map[string]int64 `json:"positions"`
-	Title     string           `json:"title"`
-	Msg       string           `json:"msg"`
+	Event     string         `json:"event"`
+	Partition int            `json:"partition"`
+	Offset    int64          `json:"offset"`
+	Key       *recordPayload `json:"key"`
+	Value     *recordPayload `json:"value"`
+	Reason    endReason      `json:"reason"`
+	Count     int64          `json:"count"`
+	Positions map[int]int64  `json:"positions"`
+	Title     string         `json:"title"`
+	Msg       string         `json:"msg"`
 }
 
 // consumeOutput prints records to out, and % status lines to status unless quiet.
@@ -42,10 +42,58 @@ type consumeOutput struct {
 	quiet        bool
 }
 
-// consume runs a read and prints it. A read only succeeds once its end event arrived: a stream cut before it is an error.
-func consume(read func(onEvent func([]byte) error) error, output consumeOutput) error {
-	ended := false
-	err := read(func(line []byte) error {
+// reader runs one read and hands each line of its stream to onEvent.
+type reader func(request client.ReadRecordsRequest, onEvent func([]byte) error) error
+
+// consume runs a read and prints it. A read Console stops at its limit goes on from the positions it ended at, so the limit only shows in
+// the status lines.
+func consume(read reader, request client.ReadRecordsRequest, output consumeOutput) error {
+	var total int64
+	for requests := 1; ; requests++ {
+		end, err := readOnce(read, request, output)
+		if err != nil {
+			return err
+		}
+		total += end.Count
+		next, more := nextRequest(request, end)
+		if !more {
+			output.statusf("%% %s: %d records%s, next offsets %s\n", end.Reason, total, inRequests(requests), formatPositions(end.Positions))
+			if end.Reason == maxRecords {
+				// Shown even with -q, or a read cut by Console passes for a whole one.
+				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
+			}
+			return nil
+		}
+		output.statusf("%% Read %d records, continuing from %s\n", total, formatPositions(end.Positions))
+		request = next
+	}
+}
+
+// nextRequest goes on with a read Console stopped at its limit, from the positions it ended at and with what is left of -c. A --last read
+// can not go on: its records are the newest ones, not the ones after its positions.
+func nextRequest(request client.ReadRecordsRequest, end readEvent) (client.ReadRecordsRequest, bool) {
+	if end.Reason != maxRecords || request.Last != 0 || request.Limit != 0 && int64(request.Limit) <= end.Count {
+		return request, false
+	}
+	next := client.ReadRecordsRequest{Offsets: end.Positions, Until: request.Until}
+	if request.Limit != 0 {
+		next.Limit = request.Limit - int(end.Count)
+	}
+	return next, true
+}
+
+func inRequests(requests int) string {
+	if requests == 1 {
+		return ""
+	}
+	return fmt.Sprintf(" in %d requests", requests)
+}
+
+// readOnce prints the records of one read and returns its end event. A read only succeeds once its end event arrived: a stream cut before
+// it is an error.
+func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutput) (readEvent, error) {
+	var end *readEvent
+	err := read(request, func(line []byte) error {
 		var event readEvent
 		if err := json.Unmarshal(line, &event); err != nil {
 			return fmt.Errorf("unexpected line from Console: %s", line)
@@ -54,12 +102,7 @@ func consume(read func(onEvent func([]byte) error) error, output consumeOutput) 
 		case "record":
 			output.printRecord(event, line)
 		case "end":
-			ended = true
-			output.statusf("%% %s: %d records, next offsets %s\n", event.Reason, event.Count, formatPositions(event.Positions))
-			if event.Reason == maxRecords {
-				// Shown even with -q, or a read cut by Console passes for a whole one.
-				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
-			}
+			end = &event
 		case "error":
 			if event.Msg == "" || event.Msg == event.Title {
 				return errors.New(event.Title)
@@ -69,12 +112,12 @@ func consume(read func(onEvent func([]byte) error) error, output consumeOutput) 
 		return nil
 	})
 	if err != nil {
-		return err
+		return readEvent{}, err
 	}
-	if !ended {
-		return errors.New("the read stopped before its end, the connection was closed")
+	if end == nil {
+		return readEvent{}, errors.New("the read stopped before its end, the connection was closed")
 	}
-	return nil
+	return *end, nil
 }
 
 func (output consumeOutput) printRecord(event readEvent, line []byte) {
@@ -136,22 +179,18 @@ func (reason endReason) String() string {
 	}
 }
 
-func formatPositions(positions map[string]int64) string {
+func formatPositions(positions map[int]int64) string {
 	if len(positions) == 0 {
 		return "none"
 	}
-	partitions := make([]string, 0, len(positions))
+	partitions := make([]int, 0, len(positions))
 	for partition := range positions {
 		partitions = append(partitions, partition)
 	}
-	sort.Slice(partitions, func(i, j int) bool {
-		a, _ := strconv.Atoi(partitions[i])
-		b, _ := strconv.Atoi(partitions[j])
-		return a < b
-	})
+	sort.Ints(partitions)
 	parts := make([]string, 0, len(partitions))
 	for _, partition := range partitions {
-		parts = append(parts, fmt.Sprintf("%s:%d", partition, positions[partition]))
+		parts = append(parts, fmt.Sprintf("%d:%d", partition, positions[partition]))
 	}
 	return strings.Join(parts, ",")
 }
@@ -262,8 +301,10 @@ func initConsume() {
 		Short: "Read the records of a topic (preview)",
 		Long: `Read the records of a topic and print each value on its own line.
 
-The read stops at the end of the topic as it was when it started, at --until, after -c records, or after 10,000 records.
---last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition.
+The read stops at the end of the topic, at --until or after -c records. Console returns at most 10,000 records per request: consume goes on
+from where each request stopped, so a whole topic can be read.
+--last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition. It reads
+at most 10,000 records.
 --offset starts each partition it names at its own offset, and reads only those partitions: pass the next offsets a read ended with to resume it.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
@@ -281,10 +322,10 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
 				os.Exit(1)
 			}
-			read := func(onEvent func([]byte) error) error {
+			read := func(request client.ReadRecordsRequest, onEvent func([]byte) error) error {
 				return consoleAPIClient().ReadRecords(cluster, args[0], request, onEvent)
 			}
-			if err := consume(read, output); err != nil {
+			if err := consume(read, request, output); err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
 				os.Exit(1)
 			}
