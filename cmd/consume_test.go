@@ -44,7 +44,7 @@ func TestConsumePrintsOneValuePerLine(t *testing.T) {
 	if out != "paid\n{\"id\":1,\"tags\":[\"a\"]}\n" {
 		t.Fatalf("unexpected output %q", out)
 	}
-	if status != "% Reached end of topic: 2 records, next offsets 0:42 2:8 10:3\n" {
+	if status != "% Reached end of topic: 2 records, next offsets 0:42,2:8,10:3\n" {
 		t.Fatalf("unexpected status %q", status)
 	}
 }
@@ -217,6 +217,17 @@ func TestReadRequestStartsEachPartitionAtItsOffset(t *testing.T) {
 	}
 	if !reflect.DeepEqual(request, client.ReadRecordsRequest{Offsets: map[int]int64{0: 1200, 2: 37}, Limit: 10}) {
 		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestResumesFromTheOffsetsAReadEndedWith(t *testing.T) {
+	ended := formatPositions(map[string]int64{"10": 3, "2": 8, "0": 42})
+	request, err := readRequest(readFlags{offsets: strings.Split(ended, ",")}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request.Offsets, map[int]int64{0: 42, 2: 8, 10: 3}) {
+		t.Fatalf("unexpected offsets %v", request.Offsets)
 	}
 }
 

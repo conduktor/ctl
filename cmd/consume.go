@@ -153,7 +153,7 @@ func formatPositions(positions map[string]int64) string {
 	for _, partition := range partitions {
 		parts = append(parts, fmt.Sprintf("%s:%d", partition, positions[partition]))
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, ",")
 }
 
 // maxRecordsPerRead is the most records Console returns in one read.
