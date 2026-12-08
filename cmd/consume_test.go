@@ -3,8 +3,12 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/conduktor/ctl/pkg/client"
 )
 
 const (
@@ -113,7 +117,7 @@ func TestConsumeReturnsTheReadError(t *testing.T) {
 
 func TestStartPositionAcceptsKcatNames(t *testing.T) {
 	for from, expected := range map[string]string{"beginning": "earliest", "earliest": "earliest", "": "", "2026-01-01T00:00:00Z": "2026-01-01T00:00:00Z"} {
-		if got, err := startPosition(from); err != nil || got != expected {
+		if got, err := startPosition(from, time.Now()); err != nil || got != expected {
 			t.Errorf("startPosition(%q) = %q, %v, expected %q", from, got, err, expected)
 		}
 	}
@@ -121,19 +125,87 @@ func TestStartPositionAcceptsKcatNames(t *testing.T) {
 
 func TestStartPositionRefusesTheEndOfTheTopic(t *testing.T) {
 	for _, from := range []string{"end", "latest"} {
-		if _, err := startPosition(from); err == nil {
+		if _, err := startPosition(from, time.Now()); err == nil {
 			t.Errorf("startPosition(%q) should be refused", from)
 		}
 	}
 }
 
 func TestConsumeWarnsAtConsolesLimitEvenWhenQuiet(t *testing.T) {
-	capped := `{"event":"end","reason":"limitReached","count":10000,"positions":{"0":10000}}`
+	capped := `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`
 	_, status, err := runConsume(t, consumeOutput{quiet: true}, stringRecord, capped)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if status != "% Stopped at Console's limit of 10000 records per read, the topic may have more\n" {
 		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestConsumeSaysWhenItReachedC(t *testing.T) {
+	limited := `{"event":"end","reason":"limitReached","count":1,"positions":{"0":42}}`
+	_, status, err := runConsume(t, consumeOutput{}, stringRecord, limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "% Reached -c: 1 records, next offsets 0:42\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestReadRequestCountsDurationsBackFromNow(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 30, 0, 0, time.FixedZone("CET", 3600))
+	request, err := readRequest(readFlags{from: "1h", until: "-15m", count: 10, partitions: []int{2}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := client.ReadRecordsRequest{Partitions: []int{2}, From: "2026-12-07T08:30:00Z", Until: "2026-12-07T09:15:00Z", Limit: 10}
+	if !reflect.DeepEqual(request, expected) {
+		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestKeepsInstantsAndKcatNames(t *testing.T) {
+	request, err := readRequest(readFlags{from: "beginning", until: "2026-01-01T00:00:00Z"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.From != "earliest" || request.Until != "2026-01-01T00:00:00Z" {
+		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestAsksForTheNewestRecords(t *testing.T) {
+	request, err := readRequest(readFlags{last: 5, perPartition: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request, client.ReadRecordsRequest{Last: 5, PerPartition: true}) {
+		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestRefusesLastWithAnotherBound(t *testing.T) {
+	for _, flags := range []readFlags{{last: 5, from: "-1h"}, {last: 5, until: "end"}, {last: 5, count: 3}} {
+		if _, err := readRequest(flags, time.Now()); err == nil || err.Error() != "--last can not be combined with --from, --until or -c" {
+			t.Errorf("readRequest(%+v) = %v", flags, err)
+		}
+	}
+}
+
+func TestReadRequestRefusesPerPartitionWithoutLast(t *testing.T) {
+	if _, err := readRequest(readFlags{perPartition: true}, time.Now()); err == nil || err.Error() != "--per-partition needs --last" {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestReadRequestReadsDaysAgo(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 30, 0, 0, time.UTC)
+	request, err := readRequest(readFlags{from: "2d"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.From != "2026-12-05T10:30:00Z" {
+		t.Fatalf("unexpected request %+v", request)
 	}
 }
