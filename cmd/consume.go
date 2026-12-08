@@ -162,6 +162,7 @@ const maxRecordsPerRead = 10000
 // readFlags are the flags that choose the records of a read.
 type readFlags struct {
 	partitions   []int
+	offsets      []string
 	from, until  string
 	count, last  int
 	perPartition bool
@@ -171,8 +172,8 @@ type readFlags struct {
 func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, error) {
 	request := client.ReadRecordsRequest{Partitions: flags.partitions}
 	if flags.last != 0 {
-		if flags.from != "" || flags.until != "" || flags.count != 0 {
-			return request, errors.New("--last can not be combined with --from, --until or -c")
+		if flags.from != "" || len(flags.offsets) > 0 || flags.until != "" || flags.count != 0 {
+			return request, errors.New("--last can not be combined with --from, --offset, --until or -c")
 		}
 		request.Last = flags.last
 		request.PerPartition = flags.perPartition
@@ -181,14 +182,43 @@ func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, err
 	if flags.perPartition {
 		return request, errors.New("--per-partition needs --last")
 	}
-	from, err := startPosition(flags.from, now)
-	if err != nil {
-		return request, err
+	if len(flags.offsets) > 0 {
+		if flags.from != "" || len(flags.partitions) > 0 {
+			return request, errors.New("--offset can not be combined with --from or -p: it names the partitions to read and where to start")
+		}
+		offsets, err := partitionOffsets(flags.offsets)
+		if err != nil {
+			return request, err
+		}
+		request.Offsets = offsets
+	} else {
+		from, err := startPosition(flags.from, now)
+		if err != nil {
+			return request, err
+		}
+		request.From = from
 	}
-	request.From = from
 	request.Until = instantOrDuration(flags.until, now)
 	request.Limit = flags.count
 	return request, nil
+}
+
+// partitionOffsets reads partition:offset pairs, such as the next offsets a read ended with.
+func partitionOffsets(pairs []string) (map[int]int64, error) {
+	offsets := make(map[int]int64, len(pairs))
+	for _, pair := range pairs {
+		partition, offset, found := strings.Cut(pair, ":")
+		p, partitionErr := strconv.Atoi(partition)
+		o, offsetErr := strconv.ParseInt(offset, 10, 64)
+		if !found || partitionErr != nil || offsetErr != nil || p < 0 || o < 0 {
+			return nil, fmt.Errorf("--offset %s is not partition:offset, such as 0:1200", pair)
+		}
+		if _, repeated := offsets[p]; repeated {
+			return nil, fmt.Errorf("--offset names partition %d twice", p)
+		}
+		offsets[p] = o
+	}
+	return offsets, nil
 }
 
 // startPosition accepts kcat's beginning next to the API's earliest. A read stops at the end of the topic as it was when it started,
@@ -234,6 +264,7 @@ func initConsume() {
 
 The read stops at the end of the topic as it was when it started, at --until, after -c records, or after 10,000 records.
 --last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition.
+--offset starts each partition it names at its own offset, and reads only those partitions: pass the next offsets a read ended with to resume it.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
@@ -241,6 +272,7 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
   conduktor consume orders --cluster prod --last 5
   conduktor consume orders --cluster prod --last 1 --per-partition -K ' => '
   conduktor consume orders --cluster prod --from 1h -c 100
+  conduktor consume orders --cluster prod --offset 0:1200,2:37
   conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
 		Args: cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
@@ -262,6 +294,7 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 	consumeCmd.Flags().StringVar(&cluster, "cluster", "", "Name of the cluster")
 	consumeCmd.Flags().IntSliceVarP(&flags.partitions, "partition", "p", nil, "Partition to read, repeatable (all partitions by default)")
 	consumeCmd.Flags().StringVar(&flags.from, "from", "", "Where to start: beginning (default), an ISO-8601 instant or a duration ago such as 1h or 2d")
+	consumeCmd.Flags().StringSliceVar(&flags.offsets, "offset", nil, "Where to start in a partition, as partition:offset, repeatable or comma-separated")
 	consumeCmd.Flags().StringVar(&flags.until, "until", "", "Where to stop: end (default), an ISO-8601 instant or a duration ago such as 10m")
 	consumeCmd.Flags().IntVarP(&flags.count, "count", "c", 0, "Stop after this many records")
 	consumeCmd.Flags().IntVar(&flags.last, "last", 0, "Read the N newest records of the topic")

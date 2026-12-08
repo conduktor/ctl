@@ -9,12 +9,13 @@ import (
 )
 
 type ReadRecordsRequest struct {
-	Partitions   []int  `json:"partitions,omitempty"`
-	From         string `json:"from,omitempty"`
-	Until        string `json:"until,omitempty"`
-	Limit        int    `json:"limit,omitempty"`
-	Last         int    `json:"last,omitempty"`
-	PerPartition bool   `json:"perPartition,omitempty"`
+	Partitions   []int         `json:"partitions,omitempty"`
+	From         string        `json:"from,omitempty"`
+	Until        string        `json:"until,omitempty"`
+	Offsets      map[int]int64 `json:"offsets,omitempty"`
+	Limit        int           `json:"limit,omitempty"`
+	Last         int           `json:"last,omitempty"`
+	PerPartition bool          `json:"perPartition,omitempty"`
 }
 
 // HTTPError is a refusal answered before the first record, with the status and the API's error message.
