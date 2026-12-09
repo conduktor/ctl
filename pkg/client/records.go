@@ -86,12 +86,16 @@ type WriteRecordsRequest struct {
 
 // WrittenPayload says how a key or a value was written; Type is empty for a null payload.
 type WrittenPayload struct {
-	Type   string `json:"type,omitempty"`
-	Schema *struct {
-		Registry string `json:"registry,omitempty"`
-		ID       string `json:"id,omitempty"`
-		GUID     string `json:"guid,omitempty"`
-	} `json:"schema,omitempty"`
+	Type   string         `json:"type,omitempty"`
+	Schema *PayloadSchema `json:"schema,omitempty"`
+}
+
+// PayloadSchema is the registry schema a payload was written with: ID is the registry's own (a Confluent id or GUID, a Glue version id),
+// Subject and Version are empty when the registry could not name it.
+type PayloadSchema struct {
+	ID      string `json:"id"`
+	Subject string `json:"subject,omitempty"`
+	Version int    `json:"version,omitempty"`
 }
 
 // WrittenRecord has no Partition, Offset or Timestamp on a dry run.
