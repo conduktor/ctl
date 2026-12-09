@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,8 +18,8 @@ const (
 	endEvent     = `{"event":"end","reason":"endOfTopic","count":2,"positions":{"10":3,"2":8,"0":42}}`
 )
 
-func events(lines ...string) func(func([]byte) error) error {
-	return func(onEvent func([]byte) error) error {
+func events(lines ...string) reader {
+	return func(_ client.ReadRecordsRequest, onEvent func([]byte) error) error {
 		for _, line := range lines {
 			if err := onEvent([]byte(line)); err != nil {
 				return err
@@ -32,7 +33,7 @@ func runConsume(t *testing.T, output consumeOutput, lines ...string) (string, st
 	t.Helper()
 	var out, status bytes.Buffer
 	output.out, output.status = &out, &status
-	err := consume(events(lines...), output)
+	err := consume(events(lines...), client.ReadRecordsRequest{}, time.Now(), output)
 	return out.String(), status.String(), err
 }
 
@@ -109,7 +110,7 @@ func TestConsumeFailsWhenTheStreamEndsWithoutItsEndEvent(t *testing.T) {
 
 func TestConsumeReturnsTheReadError(t *testing.T) {
 	refused := errors.New("403 Forbidden: Cannot read topic orders")
-	err := consume(func(func([]byte) error) error { return refused }, consumeOutput{})
+	err := consume(func(client.ReadRecordsRequest, func([]byte) error) error { return refused }, client.ReadRecordsRequest{}, time.Now(), consumeOutput{})
 	if !errors.Is(err, refused) {
 		t.Fatalf("unexpected error %v", err)
 	}
@@ -131,14 +132,107 @@ func TestStartPositionRefusesTheEndOfTheTopic(t *testing.T) {
 	}
 }
 
-func TestConsumeWarnsAtConsolesLimitEvenWhenQuiet(t *testing.T) {
-	capped := `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`
-	_, status, err := runConsume(t, consumeOutput{quiet: true}, stringRecord, capped)
+// requests answers each read with the next stream of lines, and keeps the requests it was given.
+type requests struct {
+	streams [][]string
+	sent    []client.ReadRecordsRequest
+}
+
+func (r *requests) read(request client.ReadRecordsRequest, onEvent func([]byte) error) error {
+	r.sent = append(r.sent, request)
+	return events(r.streams[len(r.sent)-1]...)(request, onEvent)
+}
+
+func TestConsumeGoesOnFromWhereConsoleStoppedItsRead(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{stringRecord, `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000,"1":3}}`},
+		{jsonRecord, `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":20000,"1":3}}`},
+		{stringRecord, `{"event":"end","reason":"endOfTopic","count":4,"positions":{"0":20004,"1":3}}`},
+	}}
+	var out, status bytes.Buffer
+	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest", Until: "2026-12-08T10:00:00Z"}, time.Now(), consumeOutput{out: &out, status: &status})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != "% Stopped at Console's limit of 10000 records per read, the topic may have more\n" {
-		t.Fatalf("unexpected status %q", status)
+	if out.String() != "paid\n{\"id\":1,\"tags\":[\"a\"]}\npaid\n" {
+		t.Fatalf("unexpected output %q", out.String())
+	}
+	if status.String() != "% Read 10000 records, continuing from 0:10000,1:3\n"+
+		"% Read 20000 records, continuing from 0:20000,1:3\n"+
+		"% Reached end of topic: 20004 records in 3 requests, next offsets 0:20004,1:3\n" {
+		t.Fatalf("unexpected status %q", status.String())
+	}
+	expected := []client.ReadRecordsRequest{
+		{From: "earliest", Until: "2026-12-08T10:00:00Z"},
+		{Offsets: map[int]int64{0: 10000, 1: 3}, Until: "2026-12-08T10:00:00Z"},
+		{Offsets: map[int]int64{0: 20000, 1: 3}, Until: "2026-12-08T10:00:00Z"},
+	}
+	if !reflect.DeepEqual(stream.sent, expected) {
+		t.Fatalf("unexpected requests %+v", stream.sent)
+	}
+}
+
+func TestConsumeStopsTheRequestsThatGoOnAtTheStartOfTheReadWithoutUntil(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
+		{`{"event":"end","reason":"until","count":3,"positions":{"0":10003}}`},
+	}}
+	started := time.Date(2026, 12, 8, 11, 0, 0, 0, time.FixedZone("CET", 3600))
+	var status bytes.Buffer
+	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest"}, started, consumeOutput{out: io.Discard, status: &status})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stream.sent[0].Until != "" || stream.sent[1].Until != "2026-12-08T10:00:00Z" {
+		t.Fatalf("unexpected requests %+v", stream.sent)
+	}
+	if !strings.HasSuffix(status.String(), "% Reached end of topic: 10003 records in 2 requests, next offsets 0:10003\n") {
+		t.Fatalf("unexpected status %q", status.String())
+	}
+}
+
+func TestConsumeGoesOnWithWhatIsLeftOfC(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
+		{`{"event":"end","reason":"limitReached","count":2000,"positions":{"0":12000}}`},
+	}}
+	err := consume(stream.read, client.ReadRecordsRequest{Limit: 12000}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.sent) != 2 || stream.sent[1].Limit != 2000 {
+		t.Fatalf("unexpected requests %+v", stream.sent)
+	}
+}
+
+func TestConsumeStopsWhenConsolesLimitIsAlsoC(t *testing.T) {
+	stream := &requests{streams: [][]string{{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`}}}
+	err := consume(stream.read, client.ReadRecordsRequest{Limit: 10000}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
+	if err != nil || len(stream.sent) != 1 {
+		t.Fatalf("expected a single request, got %+v and %v", stream.sent, err)
+	}
+}
+
+func TestConsumeWarnsWhenConsolesLimitCutsLastEvenWhenQuiet(t *testing.T) {
+	stream := &requests{streams: [][]string{{stringRecord, `{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`}}}
+	var status bytes.Buffer
+	err := consume(stream.read, client.ReadRecordsRequest{Last: 20000}, time.Now(), consumeOutput{out: io.Discard, status: &status, quiet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.sent) != 1 || status.String() != "% Stopped at Console's limit of 10000 records per read, the topic may have more\n" {
+		t.Fatalf("unexpected requests %+v or status %q", stream.sent, status.String())
+	}
+}
+
+func TestConsumeFailsWhenAContinuedReadFails(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
+		{stringRecord},
+	}}
+	err := consume(stream.read, client.ReadRecordsRequest{}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "before its end") {
+		t.Fatalf("unexpected error %v", err)
 	}
 }
 
@@ -221,7 +315,7 @@ func TestReadRequestStartsEachPartitionAtItsOffset(t *testing.T) {
 }
 
 func TestReadRequestResumesFromTheOffsetsAReadEndedWith(t *testing.T) {
-	ended := formatPositions(map[string]int64{"10": 3, "2": 8, "0": 42})
+	ended := formatPositions(map[int]int64{10: 3, 2: 8, 0: 42})
 	request, err := readRequest(readFlags{offsets: strings.Split(ended, ",")}, time.Now())
 	if err != nil {
 		t.Fatal(err)
