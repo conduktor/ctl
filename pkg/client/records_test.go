@@ -124,13 +124,13 @@ func TestWriteRecordsSendsTheBatchAndReadsTheResults(t *testing.T) {
 	client := recordsTestClient(t)
 	httpmock.RegisterMatcherResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
 		httpmock.BodyContainsString(`{"records":[{"value":{"data":"paid"}}],"dryRun":true}`),
-		httpmock.NewStringResponder(200, `{"results":[{"index":0,"key":{},"value":{"type":"avro","schema":{"registry":"confluent","id":"4"}}}]}`))
+		httpmock.NewStringResponder(200, `{"results":[{"index":0,"key":{},"value":{"type":"avro","schema":{"id":"4","subject":"orders-value","version":3}}}]}`))
 
 	response, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{json.RawMessage(`{"value":{"data":"paid"}}`)}, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Results) != 1 || response.Results[0].Partition != nil || response.Results[0].Value.Schema.ID != "4" {
+	if len(response.Results) != 1 || response.Results[0].Partition != nil || *response.Results[0].Value.Schema != (PayloadSchema{ID: "4", Subject: "orders-value", Version: 3}) {
 		t.Fatalf("unexpected response %+v", response)
 	}
 }

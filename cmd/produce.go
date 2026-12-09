@@ -212,10 +212,10 @@ func (output produceOutput) printResult(result client.WrittenRecord) {
 			continue
 		}
 		format := part.name + ": " + part.payload.Type
-		if schema := part.payload.Schema; schema != nil && schema.ID != "" {
+		if schema := part.payload.Schema; schema != nil && schema.Subject != "" {
+			format += fmt.Sprintf(", schema %s v%d (id %s)", schema.Subject, schema.Version, schema.ID)
+		} else if schema != nil {
 			format += ", schema id " + schema.ID
-		} else if schema != nil && schema.GUID != "" {
-			format += ", schema " + schema.GUID
 		}
 		formats = append(formats, format)
 	}

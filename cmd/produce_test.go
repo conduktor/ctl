@@ -197,6 +197,24 @@ func TestProduceReportsWhereEachRecordWent(t *testing.T) {
 	}
 }
 
+func TestProduceReportsTheSchemaEachPayloadWasWrittenWith(t *testing.T) {
+	partition, offset := 0, int64(7)
+	named := client.WrittenRecord{Partition: &partition, Offset: &offset,
+		Key:   client.WrittenPayload{Type: "avro", Schema: &client.PayloadSchema{ID: "9a0f7c31-d4e2-5b68-1122-334455667788"}},
+		Value: client.WrittenPayload{Type: "avro", Schema: &client.PayloadSchema{ID: "4", Subject: "orders-value", Version: 3}},
+	}
+	var out bytes.Buffer
+	produceOutput{out: &out, topic: "orders", report: true}.printResult(named)
+	if out.String() != "orders [0] @ 7 (key: avro, schema id 9a0f7c31-d4e2-5b68-1122-334455667788; value: avro, schema orders-value v3 (id 4))\n" {
+		t.Fatalf("unexpected report %q", out.String())
+	}
+	out.Reset()
+	produceOutput{out: &out, topic: "orders", report: true, jsonLines: true}.printResult(named)
+	if !strings.Contains(out.String(), `"schema":{"id":"4","subject":"orders-value","version":3}`) {
+		t.Fatalf("unexpected JSON report %q", out.String())
+	}
+}
+
 func TestProduceWritesATombstoneWithANullValue(t *testing.T) {
 	key := "user-42"
 	recorder := &writeRecorder{}
