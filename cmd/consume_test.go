@@ -44,7 +44,7 @@ func TestConsumePrintsOneValuePerLine(t *testing.T) {
 	if out != "paid\n{\"id\":1,\"tags\":[\"a\"]}\n" {
 		t.Fatalf("unexpected output %q", out)
 	}
-	if status != "% Reached end of topic: 2 records, next offsets 0:42 2:8 10:3\n" {
+	if status != "% Reached end of topic: 2 records, next offsets 0:42,2:8,10:3\n" {
 		t.Fatalf("unexpected status %q", status)
 	}
 }
@@ -186,8 +186,8 @@ func TestReadRequestAsksForTheNewestRecords(t *testing.T) {
 }
 
 func TestReadRequestRefusesLastWithAnotherBound(t *testing.T) {
-	for _, flags := range []readFlags{{last: 5, from: "-1h"}, {last: 5, until: "end"}, {last: 5, count: 3}} {
-		if _, err := readRequest(flags, time.Now()); err == nil || err.Error() != "--last can not be combined with --from, --until or -c" {
+	for _, flags := range []readFlags{{last: 5, from: "-1h"}, {last: 5, offsets: []string{"0:3"}}, {last: 5, until: "end"}, {last: 5, count: 3}} {
+		if _, err := readRequest(flags, time.Now()); err == nil || err.Error() != "--last can not be combined with --from, --offset, --until or -c" {
 			t.Errorf("readRequest(%+v) = %v", flags, err)
 		}
 	}
@@ -207,5 +207,44 @@ func TestReadRequestReadsDaysAgo(t *testing.T) {
 	}
 	if request.From != "2026-12-05T10:30:00Z" {
 		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestStartsEachPartitionAtItsOffset(t *testing.T) {
+	request, err := readRequest(readFlags{offsets: []string{"0:1200", "2:37"}, count: 10}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request, client.ReadRecordsRequest{Offsets: map[int]int64{0: 1200, 2: 37}, Limit: 10}) {
+		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
+func TestReadRequestResumesFromTheOffsetsAReadEndedWith(t *testing.T) {
+	ended := formatPositions(map[string]int64{"10": 3, "2": 8, "0": 42})
+	request, err := readRequest(readFlags{offsets: strings.Split(ended, ",")}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request.Offsets, map[int]int64{0: 42, 2: 8, 10: 3}) {
+		t.Fatalf("unexpected offsets %v", request.Offsets)
+	}
+}
+
+func TestReadRequestRefusesOffsetsItCanNotRead(t *testing.T) {
+	exclusive := "--offset can not be combined with --from or -p: it names the partitions to read and where to start"
+	for _, refused := range []struct {
+		flags    readFlags
+		expected string
+	}{
+		{readFlags{offsets: []string{"0:5"}, from: "beginning"}, exclusive},
+		{readFlags{offsets: []string{"0:5"}, partitions: []int{0}}, exclusive},
+		{readFlags{offsets: []string{"5"}}, "--offset 5 is not partition:offset, such as 0:1200"},
+		{readFlags{offsets: []string{"0:-1"}}, "--offset 0:-1 is not partition:offset, such as 0:1200"},
+		{readFlags{offsets: []string{"0:1", "0:2"}}, "--offset names partition 0 twice"},
+	} {
+		if _, err := readRequest(refused.flags, time.Now()); err == nil || err.Error() != refused.expected {
+			t.Errorf("readRequest(%+v) = %v, expected %q", refused.flags, err, refused.expected)
+		}
 	}
 }
