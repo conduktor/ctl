@@ -56,6 +56,12 @@ func (encoder recordEncoder) encode(line []byte) (json.RawMessage, error) {
 		if err := json.Unmarshal(line, &record); err != nil || record == nil {
 			return nil, errors.New("not a JSON object, -J expects one record per line as consume -J prints it")
 		}
+		_, hasKey := record["key"]
+		_, hasValue := record["value"]
+		// consume -J drops null fields, so a keyless tombstone is a record event with neither key nor value.
+		if !hasKey && !hasValue && string(record["event"]) != `"record"` {
+			return nil, errors.New("no key and no value, -J expects one record per line as consume -J prints it")
+		}
 		return line, nil
 	}
 	record := recordToWrite{Headers: encoder.headers, Partition: encoder.partition}

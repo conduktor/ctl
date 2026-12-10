@@ -109,6 +109,36 @@ func TestProduceRefusesAJLineThatIsNotAnObjectBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestProduceAcceptsAKeylessTombstoneAsConsumeJPrintsIt(t *testing.T) {
+	record := `{"event":"record","topic":"customers","partition":0,"offset":3,"timestamp":"2026-12-09T12:00:00Z","headers":[]}`
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, record+"\n", recordEncoder{jsonLines: true}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.records(); len(got) != 1 || got[0] != record {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestProduceAcceptsAJLineWithOnlyAKey(t *testing.T) {
+	record := `{"key":{"data":"C0001"}}`
+	recorder := &writeRecorder{}
+	if _, _, err := runProduce(t, record+"\n", recordEncoder{jsonLines: true}, produceOutput{}, recorder); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.records(); len(got) != 1 || got[0] != record {
+		t.Fatalf("unexpected records %v", got)
+	}
+}
+
+func TestProduceRefusesAJLineWithoutKeyOrValueBeforeWriting(t *testing.T) {
+	recorder := &writeRecorder{}
+	_, _, err := runProduce(t, "{\"value\":{\"data\":1}}\n{\"customerId\":\"C0001\",\"tier\":\"gold\"}\n", recordEncoder{jsonLines: true}, produceOutput{}, recorder)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 2: no key and no value") || len(recorder.requests) != 0 {
+		t.Fatalf("unexpected result %v after %d writes", err, len(recorder.requests))
+	}
+}
+
 func TestProduceSendsBatchesOf500Records(t *testing.T) {
 	recorder := &writeRecorder{}
 	_, status, err := runProduce(t, strings.Repeat("x\n", 1001), recordEncoder{}, produceOutput{}, recorder)
