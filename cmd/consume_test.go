@@ -287,6 +287,21 @@ func TestReadRequestRefusesLastWithAnotherBound(t *testing.T) {
 	}
 }
 
+func TestReadRequestNeedsABoundOrAll(t *testing.T) {
+	for _, flags := range []readFlags{{}, {partitions: []int{0}}} {
+		if _, err := readRequest(flags, time.Now()); err == nil || err.Error() != unboundedRead {
+			t.Errorf("readRequest(%+v) = %v", flags, err)
+		}
+	}
+	request, err := readRequest(readFlags{all: true, partitions: []int{0}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request, client.ReadRecordsRequest{Partitions: []int{0}}) {
+		t.Fatalf("unexpected request %+v", request)
+	}
+}
+
 func TestReadRequestRefusesPerPartitionWithoutLast(t *testing.T) {
 	if _, err := readRequest(readFlags{perPartition: true}, time.Now()); err == nil || err.Error() != "--per-partition needs --last" {
 		t.Fatalf("unexpected error %v", err)

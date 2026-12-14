@@ -213,7 +213,10 @@ type readFlags struct {
 	from, until  string
 	count, last  int
 	perPartition bool
+	all          bool
 }
+
+const unboundedRead = "choose what to read: --last N, -c N, --from, --offset or --until, or --all to read the whole topic"
 
 // readRequest turns the flags into a read, durations such as 1h being counted back from now.
 func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, error) {
@@ -228,6 +231,9 @@ func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, err
 	}
 	if flags.perPartition {
 		return request, errors.New("--per-partition needs --last")
+	}
+	if !flags.all && flags.count == 0 && flags.from == "" && len(flags.offsets) == 0 && flags.until == "" {
+		return request, errors.New(unboundedRead)
 	}
 	if len(flags.offsets) > 0 {
 		if flags.from != "" || len(flags.partitions) > 0 {
@@ -309,6 +315,7 @@ func initConsume() {
 		Short: "Read the records of a topic (preview)",
 		Long: `Read the records of a topic and print each value on its own line.
 
+Say what to read: --last, -c, --from, --offset or --until, or --all for the whole topic.
 The read stops at the end of the topic, at --until or after -c records. Console returns at most 10,000 records per request: consume goes on
 from where each request stopped, so a whole topic can be read. Without --until, records written after the read started are not read.
 --last N reads the N newest records of the topic, whatever their partition; with --per-partition, the N newest of each partition. It reads
@@ -317,7 +324,7 @@ at most 10,000 records.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
-		Example: `  conduktor consume orders --cluster prod
+		Example: `  conduktor consume orders --cluster prod --all
   conduktor consume orders --cluster prod --last 5
   conduktor consume orders --cluster prod --last 1 --per-partition -K ' => '
   conduktor consume orders --cluster prod --from 1h -c 100
@@ -343,11 +350,12 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 
 	consumeCmd.Flags().StringVar(&cluster, "cluster", "", "Name of the cluster")
 	consumeCmd.Flags().IntSliceVarP(&flags.partitions, "partition", "p", nil, "Partition to read, repeatable (all partitions by default)")
-	consumeCmd.Flags().StringVar(&flags.from, "from", "", "Where to start: beginning (default), an ISO-8601 instant or a duration ago such as 1h or 2d")
+	consumeCmd.Flags().StringVar(&flags.from, "from", "", "Where to start: beginning, an ISO-8601 instant or a duration ago such as 1h or 2d")
 	consumeCmd.Flags().StringSliceVar(&flags.offsets, "offset", nil, "Where to start in a partition, as partition:offset, repeatable or comma-separated")
-	consumeCmd.Flags().StringVar(&flags.until, "until", "", "Where to stop: end (default), an ISO-8601 instant or a duration ago such as 10m")
+	consumeCmd.Flags().StringVar(&flags.until, "until", "", "Where to stop: end, an ISO-8601 instant or a duration ago such as 10m")
 	consumeCmd.Flags().IntVarP(&flags.count, "count", "c", 0, "Stop after this many records")
 	consumeCmd.Flags().IntVar(&flags.last, "last", 0, "Read the N newest records of the topic")
+	consumeCmd.Flags().BoolVar(&flags.all, "all", false, "Read the whole topic, from the beginning to the end")
 	consumeCmd.Flags().BoolVar(&flags.perPartition, "per-partition", false, "With --last, read the N newest records of each partition")
 	consumeCmd.Flags().BoolVarP(&output.jsonLines, "json", "J", false, "Print each record as JSON, one per line")
 	consumeCmd.Flags().StringVarP(&output.keyDelimiter, "key-delimiter", "K", "", "Print the key, this delimiter, then the value")

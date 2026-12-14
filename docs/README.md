@@ -206,8 +206,8 @@ Read the records of a topic and print each value on its own line (preview, needs
 
 **Usage:**
 ```bash
-conduktor consume orders --cluster prod
-conduktor consume orders --cluster prod -p 0 -p 2 -K ' => '
+conduktor consume orders --cluster prod --all
+conduktor consume orders --cluster prod --all -p 0 -p 2 -K ' => '
 conduktor consume orders --cluster prod --last 5
 conduktor consume orders --cluster prod --from 1h -c 100
 conduktor consume orders --cluster prod --offset 0:1200,2:37
@@ -217,16 +217,18 @@ conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .val
 **Flags:**
 - `--cluster`: Name of the cluster (required)
 - `-p, --partition`: Partition to read, repeatable (all partitions by default)
-- `--from`: Where to start: `beginning` (default), an ISO-8601 instant or a duration ago such as `1h` or `2d`
+- `--from`: Where to start: `beginning`, an ISO-8601 instant or a duration ago such as `1h` or `2d`
 - `--offset`: Where to start in a partition, as `partition:offset`, repeatable or comma-separated; only those partitions are read
-- `--until`: Where to stop: `end` (default), an ISO-8601 instant or a duration ago such as `10m`
+- `--until`: Where to stop: `end`, an ISO-8601 instant or a duration ago such as `10m`
 - `-c, --count`: Stop after this many records
 - `--last`: Read the N newest records of the topic
+- `--all`: Read the whole topic, from the beginning to the end
 - `--per-partition`: With `--last`, read the N newest records of each partition
 - `-J, --json`: Print each record as JSON, one per line
 - `-K, --key-delimiter`: Print the key, this delimiter, then the value
 - `-q, --quiet`: Do not print the `%` status lines
 
+A read needs `--last`, `-c`, `--from`, `--offset` or `--until`, or `--all` to read the whole topic.
 Console returns at most 10,000 records per request: `consume` goes on from where each request stopped, so a whole topic can be read.
 Without `--until`, it stops at the end of the topic, or at the records written after it started. `--last` reads at most 10,000 records;
 when it stops at that limit, a `%` line says so even with `-q`. The last status line gives the next offsets, to pass to `--offset`.
