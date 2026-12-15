@@ -250,7 +250,7 @@ func initProduce() {
 
 	produceCmd := &cobra.Command{
 		Use:   "produce <topic>",
-		Short: "Write records to a topic (preview)",
+		Short: "Write records to a topic (beta)",
 		Long: `Write each line of stdin, or of the file given with -l, as a record.
 
 A line holding a JSON object or array is written as JSON, anything else as a string. Without a type, Console serializes

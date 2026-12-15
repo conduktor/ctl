@@ -312,7 +312,7 @@ func initConsume() {
 
 	consumeCmd := &cobra.Command{
 		Use:   "consume <topic>",
-		Short: "Read the records of a topic (preview)",
+		Short: "Read the records of a topic (beta)",
 		Long: `Read the records of a topic and print each value on its own line.
 
 Say what to read: --last, -c, --from, --offset or --until, or --all for the whole topic.

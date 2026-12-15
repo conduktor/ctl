@@ -202,7 +202,7 @@ conduktor sql "SELECT * FROM my_topic LIMIT 10"
 - `-n, --num-line`: Number of lines to display (default: 100)
 
 #### `consume`
-Read the records of a topic and print each value on its own line (preview, needs a Console with the records API).
+Read the records of a topic and print each value on its own line (beta, needs Console 1.50.0 or later).
 
 **Usage:**
 ```bash
@@ -235,7 +235,7 @@ when it stops at that limit, a `%` line says so even with `-q`. The last status 
 Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
 
 #### `produce`
-Write each line of stdin, or of a file, as a record (preview, needs a Console with the records API).
+Write each line of stdin, or of a file, as a record (beta, needs Console 1.50.0 or later).
 
 **Usage:**
 ```bash

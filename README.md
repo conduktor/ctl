@@ -112,13 +112,13 @@ Usage:
 Available Commands:
   apply              Upsert a resource on Conduktor
   completion         Generate the autocompletion script for the specified shell
-  consume            Read the records of a topic (preview)
+  consume            Read the records of a topic (beta)
   delete             Delete resource of a given kind and name
   edit               Edit a resource in a text editor and apply changes
   get                Get resource of a given kind
   help               Help about any command
   login              Login user using username password to get a JWT token
-  produce            Write records to a topic (preview)
+  produce            Write records to a topic (beta)
   run                run an action
   sql                Run a sql command on indexed topics
   template           Get a yaml example for a given kind
