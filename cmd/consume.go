@@ -18,6 +18,9 @@ import (
 type recordPayload struct {
 	Data        json.RawMessage `json:"data"`
 	DecodeError *string         `json:"decodeError"`
+	// Truncated is a payload over Console's record size limit, sent with empty data.
+	Truncated bool `json:"truncated"`
+	Size      *int `json:"size"`
 }
 
 type readEvent struct {
@@ -53,8 +56,16 @@ type reader func(request client.ReadRecordsRequest, onEvent func([]byte) error) 
 func consume(read reader, request client.ReadRecordsRequest, started time.Time, output consumeOutput) error {
 	untilEnd := request.Until == ""
 	var total int64
+	truncated := 0
+	// Shown even with -q, or a record printed empty passes for an empty one.
+	defer func() {
+		if truncated > 0 {
+			fmt.Fprintf(output.status, "%% %s over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n",
+				plural(truncated, "record was", "records were"))
+		}
+	}()
 	for requests := 1; ; requests++ {
-		end, err := readOnce(read, request, output)
+		end, err := readOnce(read, request, output, &truncated)
 		if err != nil {
 			return err
 		}
@@ -99,9 +110,9 @@ func inRequests(requests int) string {
 	return fmt.Sprintf(" in %d requests", requests)
 }
 
-// readOnce prints the records of one read and returns its end event. A read only succeeds once its end event arrived: a stream cut before
-// it is an error.
-func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutput) (readEvent, error) {
+// readOnce prints the records of one read and returns its end event, and counts in truncated the records Console cut. A read only succeeds
+// once its end event arrived: a stream cut before it is an error.
+func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutput, truncated *int) (readEvent, error) {
 	var end *readEvent
 	err := read(request, func(line []byte) error {
 		var event readEvent
@@ -110,6 +121,9 @@ func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutp
 		}
 		switch event.Event {
 		case "record":
+			if output.warnTruncated(event) {
+				*truncated++
+			}
 			output.printRecord(event, line)
 		case "end":
 			end = &event
@@ -128,6 +142,26 @@ func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutp
 		return readEvent{}, errors.New("the read stopped before its end, the connection was closed")
 	}
 	return *end, nil
+}
+
+// warnTruncated says which payloads of a record Console cut at its record size limit, and whether there was any.
+func (output consumeOutput) warnTruncated(event readEvent) bool {
+	cut := false
+	for _, part := range []struct {
+		name    string
+		payload *recordPayload
+	}{{"key", event.Key}, {"value", event.Value}} {
+		if part.payload == nil || !part.payload.Truncated {
+			continue
+		}
+		cut = true
+		size := ""
+		if part.payload.Size != nil {
+			size = fmt.Sprintf(" (%d bytes)", *part.payload.Size)
+		}
+		output.statusf("%% Partition %d offset %d: the %s%s is over Console's record size limit, it was not returned\n", event.Partition, event.Offset, part.name, size)
+	}
+	return cut
 }
 
 func (output consumeOutput) printRecord(event readEvent, line []byte) {
@@ -338,6 +372,8 @@ at most 10,000 records.
 --offset starts each partition it names at its own offset, and reads only those partitions: pass the next offsets a read ended with to resume it.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
+Console does not return a key or value over its record size limit (CDK_KAFKAADMIN_RECORDSIZELIMIT, 100 KiB by default):
+it is printed empty, with a % line, and a last % line counts these records even with -q.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
 		Example: `  conduktor consume orders --cluster prod --all
   conduktor consume orders --cluster prod --last 5

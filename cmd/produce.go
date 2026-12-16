@@ -58,6 +58,14 @@ func (encoder recordEncoder) encode(line []byte) (json.RawMessage, error) {
 		}
 		_, hasKey := record["key"]
 		_, hasValue := record["value"]
+		for _, part := range []string{"key", "value"} {
+			var payload struct {
+				Truncated bool `json:"truncated"`
+			}
+			if json.Unmarshal(record[part], &payload) == nil && payload.Truncated {
+				return nil, fmt.Errorf("the %s was over Console's record size limit when it was read, so its data is missing: writing it would lose it", part)
+			}
+		}
 		// consume -J drops null fields, so a keyless tombstone is a record event with neither key nor value.
 		if !hasKey && !hasValue && string(record["event"]) != `"record"` {
 			return nil, errors.New("no key and no value, -J expects one record per line as consume -J prints it")

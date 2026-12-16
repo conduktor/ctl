@@ -296,3 +296,12 @@ func TestParseHeadersRefusesAHeaderWithoutName(t *testing.T) {
 		}
 	}
 }
+
+func TestProduceRefusesAJLineConsoleCutWhenItWasRead(t *testing.T) {
+	recorder := &writeRecorder{}
+	input := `{"value":{"data":"a"}}` + "\n" + `{"event":"record","value":{"type":"string","data":"","size":131072,"truncated":true}}` + "\n"
+	_, _, err := runProduce(t, input, recordEncoder{jsonLines: true}, produceOutput{jsonLines: true}, recorder)
+	if err == nil || !strings.HasPrefix(err.Error(), "line 2: the value was over Console's record size limit when it was read") || len(recorder.requests) != 0 {
+		t.Fatalf("unexpected error %v or requests %d", err, len(recorder.requests))
+	}
+}

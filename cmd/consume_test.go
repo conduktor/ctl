@@ -371,3 +371,32 @@ func TestReadRequestRefusesZeroOrNegativeCounts(t *testing.T) {
 		}
 	}
 }
+
+const truncatedRecord = `{"event":"record","topic":"orders","partition":2,"offset":9,"key":{"type":"string","data":"big"},"value":{"type":"string","data":"","size":131072,"truncated":true},"headers":[]}`
+
+func TestConsumeWarnsOfAValueOverConsolesSizeLimit(t *testing.T) {
+	out, status, err := runConsume(t, consumeOutput{}, stringRecord, truncatedRecord, endEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "paid\n\n" {
+		t.Fatalf("unexpected output %q", out)
+	}
+	if !strings.HasPrefix(status, "% Partition 2 offset 9: the value (131072 bytes) is over Console's record size limit, it was not returned\n") ||
+		!strings.HasSuffix(status, "% 1 record was over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n") {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestConsumeCountsTheCutRecordsEvenWhenQuiet(t *testing.T) {
+	out, status, err := runConsume(t, consumeOutput{quiet: true, jsonLines: true}, truncatedRecord, truncatedRecord, endEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != truncatedRecord+"\n"+truncatedRecord+"\n" {
+		t.Fatalf("unexpected output %q", out)
+	}
+	if status != "% 2 records were over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
