@@ -63,7 +63,7 @@ func (encoder recordEncoder) encode(line []byte) (json.RawMessage, error) {
 				Truncated bool `json:"truncated"`
 			}
 			if json.Unmarshal(record[part], &payload) == nil && payload.Truncated {
-				return nil, fmt.Errorf("the %s was over Console's record size limit when it was read, so its data is missing: writing it would lose it", part)
+				return nil, fmt.Errorf("the %s was over the size limit when it was read, so its data is missing: read it again with consume --max-payload-size", part)
 			}
 		}
 		// consume -J drops null fields, so a keyless tombstone is a record event with neither key nor value.
