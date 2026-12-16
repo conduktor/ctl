@@ -232,6 +232,8 @@ A read needs `--last`, `-c`, `--from`, `--offset` or `--until`, or `--all` to re
 Console returns at most 10,000 records per request: `consume` goes on from where each request stopped, so a whole topic can be read.
 Without `--until`, it stops at the end of the topic, or at the records written after it started. `--last` reads at most 10,000 records;
 when it stops at that limit, a `%` line says so even with `-q`. The last status line gives the next offsets, to pass to `--offset`.
+Console does not return a key or value over its record size limit (`CDK_KAFKAADMIN_RECORDSIZELIMIT`, 100 KiB by default): it is printed empty with a `%` line,
+a last `%` line counts these records even with `-q`, and `produce -J` refuses them rather than write them empty.
 Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
 
 #### `produce`
@@ -259,7 +261,8 @@ conduktor produce users --cluster prod -k user-42 --tombstone
 - `-q, --quiet`: Do not print the `%` status lines
 
 A line holding a JSON object or array is written as JSON, anything else as a string; without a type, Console uses the latest schema of the topic's subject when there is one.
-Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines.
+Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines, and the input line of the record Console refused.
+A batch that fails while Kafka writes it, with an error 500 such as a record over the producer's `max.request.size`, may be partly written: check the topic before writing it again.
 Status lines start with `%` and go to stderr. The exit code is 1 when a write fails.
 
 #### `run`

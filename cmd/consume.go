@@ -18,6 +18,9 @@ import (
 type recordPayload struct {
 	Data        json.RawMessage `json:"data"`
 	DecodeError *string         `json:"decodeError"`
+	// Truncated is a payload over Console's record size limit, sent with empty data.
+	Truncated bool `json:"truncated"`
+	Size      *int `json:"size"`
 }
 
 type readEvent struct {
@@ -47,12 +50,22 @@ type reader func(request client.ReadRecordsRequest, onEvent func([]byte) error) 
 
 // consume runs a read and prints it. A read Console stops at its limit goes on from the positions it ended at, so the limit only shows in
 // the status lines. Without --until, the requests that go on stop at started: each request reads to the end of the topic as it is when
-// that request starts, so on a topic written faster than it is read they would never end.
+// that request starts, so on a topic written faster than it is read they would never end. Console stops each partition at its first
+// record stamped after started, so started keeps its milliseconds: cut to the second, it would drop the records written in the second
+// the read started, such as those of a produce run just before.
 func consume(read reader, request client.ReadRecordsRequest, started time.Time, output consumeOutput) error {
 	untilEnd := request.Until == ""
 	var total int64
+	truncated := 0
+	// Shown even with -q, or a record printed empty passes for an empty one.
+	defer func() {
+		if truncated > 0 {
+			fmt.Fprintf(output.status, "%% %s over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n",
+				plural(truncated, "record was", "records were"))
+		}
+	}()
 	for requests := 1; ; requests++ {
-		end, err := readOnce(read, request, output)
+		end, err := readOnce(read, request, output, &truncated)
 		if err != nil {
 			return err
 		}
@@ -62,17 +75,17 @@ func consume(read reader, request client.ReadRecordsRequest, started time.Time, 
 		total += end.Count
 		next, more := nextRequest(request, end)
 		if more && untilEnd {
-			next.Until = started.UTC().Format(time.RFC3339)
+			next.Until = formatInstant(started)
 		}
 		if !more {
-			output.statusf("%% %s: %d records%s, next offsets %s\n", end.Reason, total, inRequests(requests), formatPositions(end.Positions))
+			output.statusf("%% %s: %s%s, next offsets %s\n", end.Reason, plural(int(total), "record", "records"), inRequests(requests), formatPositions(end.Positions))
 			if end.Reason == maxRecords {
 				// Shown even with -q, or a read cut by Console passes for a whole one.
 				fmt.Fprintf(output.status, "%% Stopped at Console's limit of %d records per read, the topic may have more\n", maxRecordsPerRead)
 			}
 			return nil
 		}
-		output.statusf("%% Read %d records, continuing from %s\n", total, formatPositions(end.Positions))
+		output.statusf("%% Read %s, continuing from %s\n", plural(int(total), "record", "records"), formatPositions(end.Positions))
 		request = next
 	}
 }
@@ -97,9 +110,9 @@ func inRequests(requests int) string {
 	return fmt.Sprintf(" in %d requests", requests)
 }
 
-// readOnce prints the records of one read and returns its end event. A read only succeeds once its end event arrived: a stream cut before
-// it is an error.
-func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutput) (readEvent, error) {
+// readOnce prints the records of one read and returns its end event, and counts in truncated the records Console cut. A read only succeeds
+// once its end event arrived: a stream cut before it is an error.
+func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutput, truncated *int) (readEvent, error) {
 	var end *readEvent
 	err := read(request, func(line []byte) error {
 		var event readEvent
@@ -108,6 +121,9 @@ func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutp
 		}
 		switch event.Event {
 		case "record":
+			if output.warnTruncated(event) {
+				*truncated++
+			}
 			output.printRecord(event, line)
 		case "end":
 			end = &event
@@ -126,6 +142,26 @@ func readOnce(read reader, request client.ReadRecordsRequest, output consumeOutp
 		return readEvent{}, errors.New("the read stopped before its end, the connection was closed")
 	}
 	return *end, nil
+}
+
+// warnTruncated says which payloads of a record Console cut at its record size limit, and whether there was any.
+func (output consumeOutput) warnTruncated(event readEvent) bool {
+	cut := false
+	for _, part := range []struct {
+		name    string
+		payload *recordPayload
+	}{{"key", event.Key}, {"value", event.Value}} {
+		if part.payload == nil || !part.payload.Truncated {
+			continue
+		}
+		cut = true
+		size := ""
+		if part.payload.Size != nil {
+			size = fmt.Sprintf(" (%d bytes)", *part.payload.Size)
+		}
+		output.statusf("%% Partition %d offset %d: the %s%s is over Console's record size limit, it was not returned\n", event.Partition, event.Offset, part.name, size)
+	}
+	return cut
 }
 
 func (output consumeOutput) printRecord(event readEvent, line []byte) {
@@ -208,12 +244,14 @@ const maxRecordsPerRead = 10000
 
 // readFlags are the flags that choose the records of a read.
 type readFlags struct {
-	partitions   []int
-	offsets      []string
-	from, until  string
-	count, last  int
-	perPartition bool
-	all          bool
+	partitions  []int
+	offsets     []string
+	from, until string
+	count, last int
+	// countSet and lastSet tell -c 0 and --last 0 from flags not given.
+	countSet, lastSet bool
+	perPartition      bool
+	all               bool
 }
 
 const unboundedRead = "choose what to read: --last N, -c N, --from, --offset or --until, or --all to read the whole topic"
@@ -221,6 +259,12 @@ const unboundedRead = "choose what to read: --last N, -c N, --from, --offset or 
 // readRequest turns the flags into a read, durations such as 1h being counted back from now.
 func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, error) {
 	request := client.ReadRecordsRequest{Partitions: flags.partitions}
+	if flags.lastSet && flags.last <= 0 {
+		return request, fmt.Errorf("--last %d is not a positive number of records", flags.last)
+	}
+	if flags.countSet && flags.count <= 0 {
+		return request, fmt.Errorf("-c %d is not a positive number of records", flags.count)
+	}
 	if flags.last != 0 {
 		if flags.from != "" || len(flags.offsets) > 0 || flags.until != "" || flags.count != 0 {
 			return request, errors.New("--last can not be combined with --from, --offset, --until or -c")
@@ -291,9 +335,14 @@ func startPosition(from string, now time.Time) (string, error) {
 // optional.
 func instantOrDuration(value string, now time.Time) string {
 	if ago, ok := durationAgo(strings.TrimPrefix(value, "-")); ok {
-		return now.Add(-ago).UTC().Format(time.RFC3339)
+		return formatInstant(now.Add(-ago))
 	}
 	return value
+}
+
+// formatInstant keeps the milliseconds of Kafka timestamps, which Console compares instants with.
+func formatInstant(instant time.Time) string {
+	return instant.UTC().Format("2006-01-02T15:04:05.000Z07:00")
 }
 
 func durationAgo(value string) (time.Duration, bool) {
@@ -311,7 +360,7 @@ func initConsume() {
 	output := consumeOutput{out: os.Stdout, status: os.Stderr}
 
 	consumeCmd := &cobra.Command{
-		Use:   "consume <topic>",
+		Use:   "consume <topic> --cluster <name> (--all | --last N | -c N | --from <start> | --offset <partition:offset> | --until <end>)",
 		Short: "Read the records of a topic (beta)",
 		Long: `Read the records of a topic and print each value on its own line.
 
@@ -323,6 +372,8 @@ at most 10,000 records.
 --offset starts each partition it names at its own offset, and reads only those partitions: pass the next offsets a read ended with to resume it.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
+Console does not return a key or value over its record size limit (CDK_KAFKAADMIN_RECORDSIZELIMIT, 100 KiB by default):
+it is printed empty, with a % line, and a last % line counts these records even with -q.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
 		Example: `  conduktor consume orders --cluster prod --all
   conduktor consume orders --cluster prod --last 5
@@ -330,9 +381,10 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
   conduktor consume orders --cluster prod --from 1h -c 100
   conduktor consume orders --cluster prod --offset 0:1200,2:37
   conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data`,
-		Args: cobra.ExactArgs(1),
+		Args: topicArg,
 		Run: func(cmd *cobra.Command, args []string) {
 			now := time.Now()
+			flags.countSet, flags.lastSet = cmd.Flags().Changed("count"), cmd.Flags().Changed("last")
 			request, err := readRequest(flags, now)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %s\n", err)
