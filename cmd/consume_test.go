@@ -172,18 +172,19 @@ func TestConsumeGoesOnFromWhereConsoleStoppedItsRead(t *testing.T) {
 	}
 }
 
+// The milliseconds matter: cut to the second, the start would drop the records written in the second the read started (R7 of the QA guide).
 func TestConsumeStopsTheRequestsThatGoOnAtTheStartOfTheReadWithoutUntil(t *testing.T) {
 	stream := &requests{streams: [][]string{
 		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
 		{`{"event":"end","reason":"until","count":3,"positions":{"0":10003}}`},
 	}}
-	started := time.Date(2026, 12, 8, 11, 0, 0, 0, time.FixedZone("CET", 3600))
+	started := time.Date(2026, 12, 8, 11, 0, 0, 800_400_000, time.FixedZone("CET", 3600))
 	var status bytes.Buffer
 	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest"}, started, consumeOutput{out: io.Discard, status: &status})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stream.sent[0].Until != "" || stream.sent[1].Until != "2026-12-08T10:00:00Z" {
+	if stream.sent[0].Until != "" || stream.sent[1].Until != "2026-12-08T10:00:00.800Z" {
 		t.Fatalf("unexpected requests %+v", stream.sent)
 	}
 	if !strings.HasSuffix(status.String(), "% Reached end of topic: 10003 records in 2 requests, next offsets 0:10003\n") {
@@ -253,7 +254,7 @@ func TestReadRequestCountsDurationsBackFromNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := client.ReadRecordsRequest{Partitions: []int{2}, From: "2026-12-07T08:30:00Z", Until: "2026-12-07T09:15:00Z", Limit: 10}
+	expected := client.ReadRecordsRequest{Partitions: []int{2}, From: "2026-12-07T08:30:00.000Z", Until: "2026-12-07T09:15:00.000Z", Limit: 10}
 	if !reflect.DeepEqual(request, expected) {
 		t.Fatalf("unexpected request %+v", request)
 	}
@@ -314,7 +315,7 @@ func TestReadRequestReadsDaysAgo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.From != "2026-12-05T10:30:00Z" {
+	if request.From != "2026-12-05T10:30:00.000Z" {
 		t.Fatalf("unexpected request %+v", request)
 	}
 }

@@ -47,7 +47,9 @@ type reader func(request client.ReadRecordsRequest, onEvent func([]byte) error) 
 
 // consume runs a read and prints it. A read Console stops at its limit goes on from the positions it ended at, so the limit only shows in
 // the status lines. Without --until, the requests that go on stop at started: each request reads to the end of the topic as it is when
-// that request starts, so on a topic written faster than it is read they would never end.
+// that request starts, so on a topic written faster than it is read they would never end. Console stops each partition at its first
+// record stamped after started, so started keeps its milliseconds: cut to the second, it would drop the records written in the second
+// the read started, such as those of a produce run just before.
 func consume(read reader, request client.ReadRecordsRequest, started time.Time, output consumeOutput) error {
 	untilEnd := request.Until == ""
 	var total int64
@@ -62,7 +64,7 @@ func consume(read reader, request client.ReadRecordsRequest, started time.Time, 
 		total += end.Count
 		next, more := nextRequest(request, end)
 		if more && untilEnd {
-			next.Until = started.UTC().Format(time.RFC3339)
+			next.Until = formatInstant(started)
 		}
 		if !more {
 			output.statusf("%% %s: %d records%s, next offsets %s\n", end.Reason, total, inRequests(requests), formatPositions(end.Positions))
@@ -291,9 +293,14 @@ func startPosition(from string, now time.Time) (string, error) {
 // optional.
 func instantOrDuration(value string, now time.Time) string {
 	if ago, ok := durationAgo(strings.TrimPrefix(value, "-")); ok {
-		return now.Add(-ago).UTC().Format(time.RFC3339)
+		return formatInstant(now.Add(-ago))
 	}
 	return value
+}
+
+// formatInstant keeps the milliseconds of Kafka timestamps, which Console compares instants with.
+func formatInstant(instant time.Time) string {
+	return instant.UTC().Format("2006-01-02T15:04:05.000Z07:00")
 }
 
 func durationAgo(value string) (time.Duration, bool) {
