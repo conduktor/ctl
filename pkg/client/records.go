@@ -16,6 +16,9 @@ type ReadRecordsRequest struct {
 	Limit        int           `json:"limit,omitempty"`
 	Last         int           `json:"last,omitempty"`
 	PerPartition bool          `json:"perPartition,omitempty"`
+	// MaxPayloadSize is the largest key or value Console returns whole, in bytes; Console's own limit when 0. A Console older than the
+	// field ignores it.
+	MaxPayloadSize int `json:"maxPayloadSize,omitempty"`
 }
 
 // HTTPError is a refusal answered before the first record, with the status and the API's error message. A write refused for one of

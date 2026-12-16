@@ -382,8 +382,8 @@ func TestConsumeWarnsOfAValueOverConsolesSizeLimit(t *testing.T) {
 	if out != "paid\n\n" {
 		t.Fatalf("unexpected output %q", out)
 	}
-	if !strings.HasPrefix(status, "% Partition 2 offset 9: the value (131072 bytes) is over Console's record size limit, it was not returned\n") ||
-		!strings.HasSuffix(status, "% 1 record was over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n") {
+	if !strings.HasPrefix(status, "% Partition 2 offset 9: the value (131072 bytes) is over the size limit, it was not returned\n") ||
+		!strings.HasSuffix(status, "% 1 record was over the size limit, printed without the data: read them with --max-payload-size, up to 16MB\n") {
 		t.Fatalf("unexpected status %q", status)
 	}
 }
@@ -396,7 +396,36 @@ func TestConsumeCountsTheCutRecordsEvenWhenQuiet(t *testing.T) {
 	if out != truncatedRecord+"\n"+truncatedRecord+"\n" {
 		t.Fatalf("unexpected output %q", out)
 	}
-	if status != "% 2 records were over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n" {
+	if status != "% 2 records were over the size limit, printed without the data: read them with --max-payload-size, up to 16MB\n" {
 		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestReadRequestAsksForTheMaxPayloadSize(t *testing.T) {
+	for value, expected := range map[string]int{"2MB": 2 << 20, "512kb": 512 << 10, "1 MiB": 1 << 20, "4096": 4096, "16MB": 16 << 20} {
+		request, err := readRequest(readFlags{all: true, maxPayloadSize: value}, time.Now())
+		if err != nil || request.MaxPayloadSize != expected {
+			t.Errorf("%s: expected %d, got %d and %v", value, expected, request.MaxPayloadSize, err)
+		}
+	}
+	for value, expected := range map[string]string{
+		"17MB": "--max-payload-size 17MB is more than the 16MB Console returns per key or value",
+		"0":    "--max-payload-size 0 is not a size, such as 512KB or 2MB",
+		"big":  "--max-payload-size big is not a size, such as 512KB or 2MB",
+	} {
+		if _, err := readRequest(readFlags{all: true, maxPayloadSize: value}, time.Now()); err == nil || err.Error() != expected {
+			t.Errorf("%s: expected %q, got %v", value, expected, err)
+		}
+	}
+}
+
+func TestConsumeKeepsTheMaxPayloadSizeInTheRequestsThatGoOn(t *testing.T) {
+	stream := &requests{streams: [][]string{
+		{`{"event":"end","reason":"maxRecords","count":10000,"positions":{"0":10000}}`},
+		{`{"event":"end","reason":"until","count":3,"positions":{"0":10003}}`},
+	}}
+	err := consume(stream.read, client.ReadRecordsRequest{From: "earliest", MaxPayloadSize: 2 << 20}, time.Now(), consumeOutput{out: io.Discard, status: io.Discard})
+	if err != nil || len(stream.sent) != 2 || stream.sent[1].MaxPayloadSize != 2<<20 {
+		t.Fatalf("unexpected requests %+v or error %v", stream.sent, err)
 	}
 }

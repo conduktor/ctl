@@ -60,7 +60,7 @@ func consume(read reader, request client.ReadRecordsRequest, started time.Time, 
 	// Shown even with -q, or a record printed empty passes for an empty one.
 	defer func() {
 		if truncated > 0 {
-			fmt.Fprintf(output.status, "%% %s over Console's record size limit, printed without the data: raise CDK_KAFKAADMIN_RECORDSIZELIMIT (100 KiB by default) to read them\n",
+			fmt.Fprintf(output.status, "%% %s over the size limit, printed without the data: read them with --max-payload-size, up to 16MB\n",
 				plural(truncated, "record was", "records were"))
 		}
 	}()
@@ -96,7 +96,7 @@ func nextRequest(request client.ReadRecordsRequest, end readEvent) (client.ReadR
 	if end.Reason != maxRecords || request.Last != 0 || request.Limit != 0 && int64(request.Limit) <= end.Count {
 		return request, false
 	}
-	next := client.ReadRecordsRequest{Offsets: end.Positions, Until: request.Until}
+	next := client.ReadRecordsRequest{Offsets: end.Positions, Until: request.Until, MaxPayloadSize: request.MaxPayloadSize}
 	if request.Limit != 0 {
 		next.Limit = request.Limit - int(end.Count)
 	}
@@ -159,7 +159,7 @@ func (output consumeOutput) warnTruncated(event readEvent) bool {
 		if part.payload.Size != nil {
 			size = fmt.Sprintf(" (%d bytes)", *part.payload.Size)
 		}
-		output.statusf("%% Partition %d offset %d: the %s%s is over Console's record size limit, it was not returned\n", event.Partition, event.Offset, part.name, size)
+		output.statusf("%% Partition %d offset %d: the %s%s is over the size limit, it was not returned\n", event.Partition, event.Offset, part.name, size)
 	}
 	return cut
 }
@@ -252,6 +252,38 @@ type readFlags struct {
 	countSet, lastSet bool
 	perPartition      bool
 	all               bool
+	maxPayloadSize    string
+}
+
+// maxPayloadSize is the largest --max-payload-size Console accepts.
+const maxPayloadSize = 16 * 1024 * 1024
+
+// payloadSize reads a size in bytes, or with a KB or MB suffix counted in 1024s, such as 512KB or 2MB.
+func payloadSize(value string) (int, error) {
+	text := strings.ToUpper(strings.TrimSpace(value))
+	unit := 1
+	for _, suffix := range []struct {
+		names []string
+		bytes int
+	}{{[]string{"MIB", "MB", "M"}, 1024 * 1024}, {[]string{"KIB", "KB", "K"}, 1024}, {[]string{"B"}, 1}} {
+		for _, name := range suffix.names {
+			if trimmed, found := strings.CutSuffix(text, name); found {
+				text, unit = strings.TrimSpace(trimmed), suffix.bytes
+				break
+			}
+		}
+		if unit != 1 {
+			break
+		}
+	}
+	count, err := strconv.Atoi(text)
+	switch {
+	case err != nil || count <= 0:
+		return 0, fmt.Errorf("--max-payload-size %s is not a size, such as 512KB or 2MB", value)
+	case count > maxPayloadSize/unit:
+		return 0, fmt.Errorf("--max-payload-size %s is more than the 16MB Console returns per key or value", value)
+	}
+	return count * unit, nil
 }
 
 const unboundedRead = "choose what to read: --last N, -c N, --from, --offset or --until, or --all to read the whole topic"
@@ -259,6 +291,13 @@ const unboundedRead = "choose what to read: --last N, -c N, --from, --offset or 
 // readRequest turns the flags into a read, durations such as 1h being counted back from now.
 func readRequest(flags readFlags, now time.Time) (client.ReadRecordsRequest, error) {
 	request := client.ReadRecordsRequest{Partitions: flags.partitions}
+	if flags.maxPayloadSize != "" {
+		size, err := payloadSize(flags.maxPayloadSize)
+		if err != nil {
+			return request, err
+		}
+		request.MaxPayloadSize = size
+	}
 	if flags.lastSet && flags.last <= 0 {
 		return request, fmt.Errorf("--last %d is not a positive number of records", flags.last)
 	}
@@ -373,7 +412,8 @@ at most 10,000 records.
 --from and --until take an ISO-8601 instant or a duration back from now, such as 1h, 15m or 2d.
 With -J each line is the record as Console returns it, as JSON.
 Console does not return a key or value over its record size limit (CDK_KAFKAADMIN_RECORDSIZELIMIT, 100 KiB by default):
-it is printed empty, with a % line, and a last % line counts these records even with -q.
+it is printed empty, with a % line, and a last % line counts these records even with -q. --max-payload-size raises the
+limit for the read, up to 16MB; a Console without this option ignores it.
 Status lines start with % and go to stderr. The exit code is 1 when the read fails.`,
 		Example: `  conduktor consume orders --cluster prod --all
   conduktor consume orders --cluster prod --last 5
@@ -411,6 +451,7 @@ Status lines start with % and go to stderr. The exit code is 1 when the read fai
 	consumeCmd.Flags().BoolVar(&flags.perPartition, "per-partition", false, "With --last, read the N newest records of each partition")
 	consumeCmd.Flags().BoolVarP(&output.jsonLines, "json", "J", false, "Print each record as JSON, one per line")
 	consumeCmd.Flags().StringVarP(&output.keyDelimiter, "key-delimiter", "K", "", "Print the key, this delimiter, then the value")
+	consumeCmd.Flags().StringVar(&flags.maxPayloadSize, "max-payload-size", "", "Largest key or value to read whole, such as 512KB or 2MB, up to 16MB (Console's record size limit by default)")
 	consumeCmd.Flags().BoolVarP(&output.quiet, "quiet", "q", false, "Do not print the % status lines")
 	_ = consumeCmd.MarkFlagRequired("cluster")
 	rootCmd.AddCommand(consumeCmd)
