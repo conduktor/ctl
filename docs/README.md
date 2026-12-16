@@ -201,6 +201,72 @@ conduktor sql "SELECT * FROM my_topic LIMIT 10"
 **Flags:**
 - `-n, --num-line`: Number of lines to display (default: 100)
 
+#### `consume`
+Read the records of a topic and print each value on its own line (beta, needs Console 1.50.0 or later).
+
+**Usage:**
+```bash
+conduktor consume orders --cluster prod --all
+conduktor consume orders --cluster prod --all -p 0 -p 2 -K ' => '
+conduktor consume orders --cluster prod --last 5
+conduktor consume orders --cluster prod --from 1h -c 100
+conduktor consume orders --cluster prod --offset 0:1200,2:37
+conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .value.data
+```
+
+**Flags:**
+- `--cluster`: Name of the cluster (required)
+- `-p, --partition`: Partition to read, repeatable (all partitions by default)
+- `--from`: Where to start: `beginning`, an ISO-8601 instant or a duration ago such as `1h` or `2d`
+- `--offset`: Where to start in a partition, as `partition:offset`, repeatable or comma-separated; only those partitions are read
+- `--until`: Where to stop: `end`, an ISO-8601 instant or a duration ago such as `10m`
+- `-c, --count`: Stop after this many records
+- `--last`: Read the N newest records of the topic
+- `--all`: Read the whole topic, from the beginning to the end
+- `--per-partition`: With `--last`, read the N newest records of each partition
+- `-J, --json`: Print each record as JSON, one per line
+- `-K, --key-delimiter`: Print the key, this delimiter, then the value
+- `--max-payload-size`: Largest key or value to read whole, such as `512KB` or `2MB`, up to `16MB` (Console's record size limit by default)
+- `-q, --quiet`: Do not print the `%` status lines
+
+A read needs `--last`, `-c`, `--from`, `--offset` or `--until`, or `--all` to read the whole topic.
+Console returns at most 10,000 records per request: `consume` goes on from where each request stopped, so a whole topic can be read.
+Without `--until`, it stops at the end of the topic, or at the records written after it started. `--last` reads at most 10,000 records;
+when it stops at that limit, a `%` line says so even with `-q`. The last status line gives the next offsets, to pass to `--offset`.
+Console does not return a key or value over its record size limit (`CDK_KAFKAADMIN_RECORDSIZELIMIT`, 100 KiB by default): it is printed empty with a `%` line,
+a last `%` line counts these records even with `-q`, and `produce -J` refuses them rather than write them empty. `--max-payload-size` raises the limit for
+the read, up to 16 MB; a Console without this option ignores it.
+Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
+
+#### `produce`
+Write each line of stdin, or of a file, as a record (beta, needs Console 1.50.0 or later).
+
+**Usage:**
+```bash
+echo hello | conduktor produce events --cluster dev -k k1 -H source=cli
+conduktor produce users --cluster dev -K , -l users.csv
+conduktor consume orders --cluster prod -J | conduktor produce orders-copy --cluster prod -J
+conduktor produce users --cluster prod -k user-42 --tombstone
+```
+
+**Flags:**
+- `--cluster`: Name of the cluster (required)
+- `-k, --key`: Key of every record
+- `-K, --key-delimiter`: Split each line at the first delimiter into key and value
+- `-H, --header`: Header `name=value`, repeatable
+- `-p, --partition`: Partition to write to (`-1`, the default, lets the key choose)
+- `-l, --file`: Read the records from this file instead of stdin
+- `-J, --json`: Read one record per line as `consume -J` prints it, and print `-T` results as JSON
+- `--dry-run`: Check every record against Console without writing it
+- `-T, --report`: Print where each record was written
+- `--tombstone`: Write one record with the `-k` key and a null value
+- `-q, --quiet`: Do not print the `%` status lines
+
+A line holding a JSON object or array is written as JSON, anything else as a string; without a type, Console uses the latest schema of the topic's subject when there is one.
+Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines, and the input line of the record Console refused.
+A batch that fails while Kafka writes it, with an error 500 such as a record over the producer's `max.request.size`, may be partly written: check the topic before writing it again.
+Status lines start with `%` and go to stderr. The exit code is 1 when a write fails.
+
 #### `run`
 Execute predefined actions/operations.
 
