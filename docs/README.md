@@ -259,7 +259,8 @@ conduktor produce users --cluster prod -k user-42 --tombstone
 - `-q, --quiet`: Do not print the `%` status lines
 
 A line holding a JSON object or array is written as JSON, anything else as a string; without a type, Console uses the latest schema of the topic's subject when there is one.
-Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines.
+Records go in batches of 500 (and at most 5 MB). Console checks a whole batch before writing it, so a refused batch writes nothing, while the batches before it are written; the error names the batch and its input lines, and the input line of the record Console refused.
+A batch that fails while Kafka writes it, with an error 500 such as a record over the producer's `max.request.size`, may be partly written: check the topic before writing it again.
 Status lines start with `%` and go to stderr. The exit code is 1 when a write fails.
 
 #### `run`

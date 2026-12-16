@@ -112,21 +112,50 @@ type produceOutput struct {
 }
 
 type batch struct {
-	records   []json.RawMessage
-	size      int
-	firstLine int
-	lastLine  int
+	records []json.RawMessage
+	size    int
+	// lines holds the input line of each record: -J skips blank lines.
+	lines []int
 }
 
-func (current batch) lines() string {
-	if current.firstLine == current.lastLine {
-		return fmt.Sprintf("line %d", current.firstLine)
+func (current batch) span() string {
+	first, last := current.lines[0], current.lines[len(current.lines)-1]
+	if first == last {
+		return fmt.Sprintf("line %d", first)
 	}
-	return fmt.Sprintf("lines %d to %d", current.firstLine, current.lastLine)
+	return fmt.Sprintf("lines %d to %d", first, last)
 }
 
-// produce writes the input lines in batches. Each batch is all or nothing on Console's side, so a failure names the lines of the
-// batch that was refused and the count of records written before it.
+// batchError says what a failed write left of its batch, and wraps the error of the write.
+type batchError struct {
+	message string
+	cause   error
+	partial bool
+}
+
+func (e *batchError) Error() string { return e.message }
+func (e *batchError) Unwrap() error { return e.cause }
+
+// failed explains a failed write. Console checks a whole batch before writing it, so a batch it refuses (4xx) wrote nothing, and a
+// refusal for one record names it by its input line. A batch that fails later, while Kafka writes it (5xx, or no answer), may be
+// partly written.
+func (current batch) failed(number int, err error) error {
+	var refused *client.HTTPError
+	if !errors.As(err, &refused) || refused.Status >= 500 {
+		return &batchError{fmt.Sprintf("batch %d (%s) may be partly written, check the topic before writing it again: %s", number, current.span(), err), err, true}
+	}
+	if index := refused.Index; index != nil && *index >= 0 && *index < len(current.lines) {
+		reason := refused.Reason
+		if reason == "" {
+			reason = refused.Message
+		}
+		return &batchError{fmt.Sprintf("line %d can not be written (%d): %s; nothing of batch %d (%s) was written", current.lines[*index], refused.Status, reason, number, current.span()), err, false}
+	}
+	return &batchError{fmt.Sprintf("batch %d (%s) was not written: %s", number, current.span(), err), err, false}
+}
+
+// produce writes the input lines in batches. A failure names the input lines of the batch that failed, and the count of records written
+// before it.
 func produce(input io.Reader, encode func([]byte) (json.RawMessage, error), write func(client.WriteRecordsRequest) (client.WriteRecordsResponse, error), output produceOutput) error {
 	written, batches := 0, 0
 	current := batch{}
@@ -137,7 +166,7 @@ func produce(input io.Reader, encode func([]byte) (json.RawMessage, error), writ
 		batches++
 		response, err := write(client.WriteRecordsRequest{Records: current.records, DryRun: output.dryRun})
 		if err != nil {
-			return fmt.Errorf("batch %d, %s: %w", batches, current.lines(), err)
+			return current.failed(batches, err)
 		}
 		for _, result := range response.Results {
 			output.printResult(result)
@@ -168,12 +197,9 @@ func produce(input io.Reader, encode func([]byte) (json.RawMessage, error), writ
 					return err
 				}
 			}
-			if len(current.records) == 0 {
-				current.firstLine = line
-			}
 			current.records = append(current.records, json.RawMessage(bytes.Clone(record)))
 			current.size += len(record) + 1
-			current.lastLine = line
+			current.lines = append(current.lines, line)
 		}
 		if err := scanner.Err(); errors.Is(err, bufio.ErrTooLong) {
 			return fmt.Errorf("line %d: the record takes more than the %d MB Console accepts in one write", line+1, maxBytesPerWrite/1024/1024)
@@ -183,11 +209,15 @@ func produce(input io.Reader, encode func([]byte) (json.RawMessage, error), writ
 		return send()
 	}()
 
+	var failed *batchError
+	partial := errors.As(err, &failed) && failed.partial
 	switch {
 	case output.dryRun && err != nil:
 		output.statusf("%% Dry run: nothing written\n")
 	case output.dryRun:
 		output.statusf("%% Dry run: %s valid (%s), nothing written\n", plural(written, "record", "records"), plural(batches, "batch", "batches"))
+	case partial:
+		output.statusf("%% Produced %s to %s before the error, and maybe part of the batch that failed\n", plural(written, "record", "records"), output.topic)
 	case err != nil && written > 0:
 		output.statusf("%% Produced %s to %s before the error\n", plural(written, "record", "records"), output.topic)
 	case err == nil:
@@ -264,7 +294,8 @@ func initProduce() {
 A line holding a JSON object or array is written as JSON, anything else as a string. Without a type, Console serializes
 the record with the latest schema of the topic's subject when there is one, so JSON lines can fill an Avro topic.
 Records are sent in batches of 500. Console checks a whole batch before writing it: a refused batch writes nothing,
-the batches before it are written.
+the batches before it are written, and a record it refuses is named by its input line. A batch that fails while Kafka
+writes it (an error 500) may be partly written.
 Status lines start with % and go to stderr. The exit code is 1 when a write fails.`,
 		Example: `  echo hello | conduktor produce events --cluster dev -k k1 -H source=cli
   conduktor produce users --cluster dev -K , -l users.csv

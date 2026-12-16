@@ -138,11 +138,12 @@ func TestWriteRecordsSendsTheBatchAndReadsTheResults(t *testing.T) {
 func TestWriteRecordsReturnsTheRefusalAsAnHTTPError(t *testing.T) {
 	client := recordsTestClient(t)
 	httpmock.RegisterResponder("POST", "http://baseUrl/api/public/kafka/v2/cluster/local/topic/orders/records",
-		httpmock.NewStringResponder(422, `{"title":"Record 1 can not be written","msg":"value: boom"}`))
+		httpmock.NewStringResponder(422, `{"title":"Record 1 can not be written","msg":"value: boom","index":1}`))
 
 	_, err := client.WriteRecords("local", "orders", WriteRecordsRequest{Records: []json.RawMessage{json.RawMessage(`{}`)}})
 	var httpErr *HTTPError
-	if !errors.As(err, &httpErr) || httpErr.Status != 422 || httpErr.Message != "Record 1 can not be written: value: boom" {
+	if !errors.As(err, &httpErr) || httpErr.Status != 422 || httpErr.Message != "Record 1 can not be written: value: boom" ||
+		httpErr.Index == nil || *httpErr.Index != 1 || httpErr.Reason != "value: boom" {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

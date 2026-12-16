@@ -18,10 +18,13 @@ type ReadRecordsRequest struct {
 	PerPartition bool          `json:"perPartition,omitempty"`
 }
 
-// HTTPError is a refusal answered before the first record, with the status and the API's error message.
+// HTTPError is a refusal answered before the first record, with the status and the API's error message. A write refused for one of
+// its records has the Index of that record in the request, and the Reason it can not be written.
 type HTTPError struct {
 	Status  int
 	Message string
+	Index   *int
+	Reason  string
 }
 
 func (e *HTTPError) Error() string {
@@ -29,15 +32,18 @@ func (e *HTTPError) Error() string {
 }
 
 func httpErrorFromBody(status int, body []byte) *HTTPError {
-	var apiError APIError
+	var apiError struct {
+		APIError
+		Index *int `json:"index"`
+	}
 	if err := json.Unmarshal(body, &apiError); err != nil || apiError.Title == "" {
-		return &HTTPError{status, string(body)}
+		return &HTTPError{Status: status, Message: string(body)}
 	}
 	message := apiError.Title
 	if apiError.Msg != "" && apiError.Msg != apiError.Title {
 		message += ": " + apiError.Msg
 	}
-	return &HTTPError{status, message}
+	return &HTTPError{Status: status, Message: message, Index: apiError.Index, Reason: apiError.Msg}
 }
 
 func (client *Client) recordsURL(cluster, topic string) string {
@@ -112,7 +118,8 @@ type WriteRecordsResponse struct {
 	Results []WrittenRecord `json:"results"`
 }
 
-// WriteRecords writes one batch. Console validates the whole batch first, so a refused batch wrote nothing.
+// WriteRecords writes one batch. Console validates the whole batch first, so a batch refused with a 4xx wrote nothing; a batch that
+// fails while Kafka writes it, with a 5xx or no answer, may be partly written.
 func (client *Client) WriteRecords(cluster, topic string, request WriteRecordsRequest) (WriteRecordsResponse, error) {
 	client.setAuthMethodFromEnvIfNeeded()
 	var response WriteRecordsResponse

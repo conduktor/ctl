@@ -185,19 +185,52 @@ func TestProduceRefusesALineLongerThanItCanRead(t *testing.T) {
 	}
 }
 
-func TestProduceNamesTheRefusedBatchAndWhatWasWrittenBefore(t *testing.T) {
-	refused := &client.HTTPError{Status: 422, Message: "Record 3 can not be written: value: boom"}
-	recorder := &writeRecorder{refuse: func(batch int) error {
-		if batch == 2 {
-			return refused
+func refuseBatch(number int, err error) *writeRecorder {
+	return &writeRecorder{refuse: func(batch int) error {
+		if batch == number {
+			return err
 		}
 		return nil
 	}}
-	_, status, err := runProduce(t, strings.Repeat("x\n", 600), recordEncoder{}, produceOutput{}, recorder)
-	if !errors.Is(err, refused) || err.Error() != "batch 2, lines 501 to 600: 422 Record 3 can not be written: value: boom" {
+}
+
+func TestProduceNamesTheRefusedBatchAndWhatWasWrittenBefore(t *testing.T) {
+	refused := &client.HTTPError{Status: 413, Message: "Payload too large"}
+	_, status, err := runProduce(t, strings.Repeat("x\n", 600), recordEncoder{}, produceOutput{}, refuseBatch(2, refused))
+	if !errors.Is(err, refused) || err.Error() != "batch 2 (lines 501 to 600) was not written: 413 Payload too large" {
 		t.Fatalf("unexpected error %v", err)
 	}
 	if status != "% Produced 500 records to orders before the error\n" {
+		t.Fatalf("unexpected status %q", status)
+	}
+}
+
+func TestProduceNamesTheRefusedRecordByItsInputLine(t *testing.T) {
+	index := 202
+	refused := &client.HTTPError{Status: 422, Message: "Record 202 can not be written: value: boom", Index: &index, Reason: "value: boom"}
+	_, _, err := runProduce(t, strings.Repeat("x\n", 1000), recordEncoder{}, produceOutput{}, refuseBatch(2, refused))
+	if !errors.Is(err, refused) || err.Error() != "line 703 can not be written (422): value: boom; nothing of batch 2 (lines 501 to 1000) was written" {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestProduceCountsTheBlankLinesItSkipsWithJ(t *testing.T) {
+	index := 1
+	refused := &client.HTTPError{Status: 422, Index: &index, Reason: "value: boom"}
+	input := `{"value":{"data":1}}` + "\n\n" + `{"value":{"data":2}}` + "\n"
+	_, _, err := runProduce(t, input, recordEncoder{jsonLines: true}, produceOutput{jsonLines: true}, refuseBatch(1, refused))
+	if err == nil || !strings.HasPrefix(err.Error(), "line 3 can not be written (422): value: boom;") {
+		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestProduceSaysABatchThatFailedInKafkaMayBePartlyWritten(t *testing.T) {
+	failed := &client.HTTPError{Status: 500, Message: "Failed to produce message: The message is 2097240 bytes when serialized which is larger than 1048576"}
+	_, status, err := runProduce(t, "small\nbig\nsmall\n", recordEncoder{}, produceOutput{}, refuseBatch(1, failed))
+	if !errors.Is(err, failed) || !strings.HasPrefix(err.Error(), "batch 1 (lines 1 to 3) may be partly written, check the topic before writing it again: 500 Failed to produce message") {
+		t.Fatalf("unexpected error %v", err)
+	}
+	if status != "% Produced 0 records to orders before the error, and maybe part of the batch that failed\n" {
 		t.Fatalf("unexpected status %q", status)
 	}
 }
