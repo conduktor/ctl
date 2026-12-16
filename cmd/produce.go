@@ -234,6 +234,14 @@ func (output produceOutput) statusf(format string, args ...any) {
 	}
 }
 
+// topicArg names what is missing, where cobra would say "accepts 1 arg(s), received 0".
+func topicArg(cmd *cobra.Command, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%s takes one topic, got %d arguments", cmd.Name(), len(args))
+	}
+	return nil
+}
+
 func plural(count int, one, many string) string {
 	if count == 1 {
 		return "1 " + one
@@ -249,7 +257,7 @@ func initProduce() {
 	output := produceOutput{out: os.Stdout, status: os.Stderr}
 
 	produceCmd := &cobra.Command{
-		Use:   "produce <topic>",
+		Use:   "produce <topic> --cluster <name>",
 		Short: "Write records to a topic (beta)",
 		Long: `Write each line of stdin, or of the file given with -l, as a record.
 
@@ -262,7 +270,7 @@ Status lines start with % and go to stderr. The exit code is 1 when a write fail
   conduktor produce users --cluster dev -K , -l users.csv
   conduktor consume orders --cluster prod -J | conduktor produce orders-copy --cluster prod -J
   conduktor produce users --cluster prod -k user-42 --tombstone`,
-		Args: cobra.ExactArgs(1),
+		Args: topicArg,
 		Run: func(cmd *cobra.Command, args []string) {
 			output.topic = args[0]
 			err := func() error {

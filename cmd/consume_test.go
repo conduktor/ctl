@@ -243,7 +243,7 @@ func TestConsumeSaysWhenItReachedC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != "% Reached -c: 1 records, next offsets 0:42\n" {
+	if status != "% Reached -c: 1 record, next offsets 0:42\n" {
 		t.Fatalf("unexpected status %q", status)
 	}
 }
@@ -355,6 +355,19 @@ func TestReadRequestRefusesOffsetsItCanNotRead(t *testing.T) {
 	} {
 		if _, err := readRequest(refused.flags, time.Now()); err == nil || err.Error() != refused.expected {
 			t.Errorf("readRequest(%+v) = %v, expected %q", refused.flags, err, refused.expected)
+		}
+	}
+}
+
+func TestReadRequestRefusesZeroOrNegativeCounts(t *testing.T) {
+	for flags, expected := range map[*readFlags]string{
+		{last: 0, lastSet: true}:              "--last 0 is not a positive number of records",
+		{last: -3, lastSet: true}:             "--last -3 is not a positive number of records",
+		{count: 0, countSet: true}:            "-c 0 is not a positive number of records",
+		{count: 0, countSet: true, all: true}: "-c 0 is not a positive number of records",
+	} {
+		if _, err := readRequest(*flags, time.Now()); err == nil || err.Error() != expected {
+			t.Errorf("%+v: expected %q, got %v", *flags, expected, err)
 		}
 	}
 }
