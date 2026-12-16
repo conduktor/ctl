@@ -226,6 +226,7 @@ conduktor consume orders --cluster prod --from 2026-01-01T00:00:00Z -J | jq .val
 - `--per-partition`: With `--last`, read the N newest records of each partition
 - `-J, --json`: Print each record as JSON, one per line
 - `-K, --key-delimiter`: Print the key, this delimiter, then the value
+- `--max-payload-size`: Largest key or value to read whole, such as `512KB` or `2MB`, up to `16MB` (Console's record size limit by default)
 - `-q, --quiet`: Do not print the `%` status lines
 
 A read needs `--last`, `-c`, `--from`, `--offset` or `--until`, or `--all` to read the whole topic.
@@ -233,7 +234,8 @@ Console returns at most 10,000 records per request: `consume` goes on from where
 Without `--until`, it stops at the end of the topic, or at the records written after it started. `--last` reads at most 10,000 records;
 when it stops at that limit, a `%` line says so even with `-q`. The last status line gives the next offsets, to pass to `--offset`.
 Console does not return a key or value over its record size limit (`CDK_KAFKAADMIN_RECORDSIZELIMIT`, 100 KiB by default): it is printed empty with a `%` line,
-a last `%` line counts these records even with `-q`, and `produce -J` refuses them rather than write them empty.
+a last `%` line counts these records even with `-q`, and `produce -J` refuses them rather than write them empty. `--max-payload-size` raises the limit for
+the read, up to 16 MB; a Console without this option ignores it.
 Status lines start with `%` and go to stderr. The exit code is 1 when the read fails, including when the stream stops before its end.
 
 #### `produce`
